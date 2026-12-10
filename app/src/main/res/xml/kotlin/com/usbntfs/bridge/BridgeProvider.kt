@@ -1,5 +1,6 @@
 package com.usbntfs.bridge
 
+import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.CancellationSignal
@@ -42,10 +43,11 @@ class BridgeProvider : DocumentsProvider() {
         parentDocumentId: String, projection: Array<out String>?, sortOrder: String?
     ): Cursor = MatrixCursor(projection ?: docCols).apply {
         if (parentDocumentId != "root") return@apply
-        val blocks = UsbProbe.scan(context!!).split("\n\n")
-        val ntfsBlock = blocks.firstOrNull { it.contains("NTFS LBA=") }
+        val cached = context!!.getSharedPreferences("usb_cache", Context.MODE_PRIVATE)
+            .getString("last_scan", "") ?: ""
+        val ntfsBlock = cached.split("\n\n").firstOrNull { it.contains("NTFS LBA=") }
         val lines = ntfsBlock?.lines()?.drop(1)?.filter { it.isNotBlank() }.orEmpty()
-        if (lines.isEmpty()) addRow(this, "empty.txt", "Диск не найден", "text/plain", 0L)
+        if (lines.isEmpty()) addRow(this, "empty.txt", "Сначала нажми Сканировать диск", "text/plain", 0L)
         else lines.forEach { raw ->
             val isDir = raw.startsWith("[") && raw.endsWith("]")
             val clean = raw.removePrefix("[").removeSuffix("]")
