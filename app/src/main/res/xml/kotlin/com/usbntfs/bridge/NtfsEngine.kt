@@ -16,13 +16,13 @@ object NtfsEngine {
 
     private var pLba = -1L; private var bps = 512; private var spc = 8; private var mftClus = 0L; private var recSz = 1024
     private var mftRuns: List<Pair<Long, Long>> = emptyList()
-    private val runsCache = LinkedHashMap<Long, Pair<Long, List<Pair<Long, Long>>>>()
+    private val fileCache = LinkedHashMap<Long, Pair<Long, Any>>() // Long to List<Pair<Long,Long>> или ByteArray
 
     @Synchronized
     fun reset() {
         try { conn?.releaseInterface(intf); conn?.close() } catch (_: Exception) {}
         conn = null; intf = null; epIn = null; epOut = null
-        pLba = -1L; mftRuns = emptyList(); runsCache.clear()
+        pLba = -1L; mftRuns = emptyList(); fileCache.clear()
     }
 
     @Synchronized
@@ -81,17 +81,26 @@ object NtfsEngine {
     @Synchronized
     fun readAt(ctx: Context, mftId: Long, offset: Long, size: Int, dst: ByteArray): Int {
         if (size <= 0 || !ensureOpen(ctx)) return 0
-        val info = getFileRuns(mftId) ?: return 0
+        val info = getFileContent(mftId) ?: return 0
         val fileSize = info.first
         if (offset >= fileSize) return 0
         val toRead = size.toLong().coerceAtMost(fileSize - offset).toInt()
+
+        if (info.second is ByteArray) {
+            val resData = info.second as ByteArray
+            System.arraycopy(resData, offset.toInt(), dst, 0, toRead)
+            return toRead
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        val runs = info.second as List<Pair<Long, Long>>
         val clusBytes = (spc * bps).toLong()
         var pos = offset
         var written = 0
         while (written < toRead) {
             val vcn = pos / clusBytes
             val offInClus = pos % clusBytes
-            val run = findRun(info.second, vcn) ?: break
+            val run = findRun(runs, vcn) ?: break
             val lcn = run.first + (vcn - run.second)
             val runRemainBytes = (run.third - (vcn - run.second)) * clusBytes - offInClus
             val chunkBytes = (toRead - written).toLong().coerceAtMost(runRemainBytes).coerceAtMost(65536L).toInt()
@@ -109,24 +118,92 @@ object NtfsEngine {
         return written
     }
 
-    private fun getFileRuns(mftId: Long): Pair<Long, List<Pair<Long, Long>>>? {
-        runsCache[mftId]?.let { return it }
+    private fun getFileContent(mftId: Long): Pair<Long, Any>? {
+        fileCache[mftId]?.let { return it }
         val rec = readMft(mftId) ?: return null
+        val allRuns = mutableListOf<Pair<Long, Long>>()
+        var totalSize = -1L
+        var residentData: ByteArray? = null
+
+        val extraMftIds = linkedSetOf<Long>()
         var p = le16(rec, 20)
         while (p + 8 <= rec.size) {
             val t = le32(rec, p).toInt(); if (t == -1) break
             val len = le32(rec, p + 4).toInt(); if (len <= 0 || p + len > rec.size) break
-            if (t == 0x80 && le16(rec, p + 9) == 0 && rec[p + 8].toInt() != 0) {
-                val sz = le64(rec, p + 48)
-                val runs = parseRuns(rec, p + le16(rec, p + 32), p + len)
-                val res = sz to runs
-                if (runsCache.size > 32) runsCache.remove(runsCache.keys.first())
-                runsCache[mftId] = res
-                return res
+            if (t == 0x20) { // $ATTRIBUTE_LIST
+                val listBytes = extractAttrData(rec, p, len)
+                if (listBytes != null) parseAttrList(listBytes, extraMftIds)
+            } else if (t == 0x80 && le16(rec, p + 9) == 0) {
+                if (rec[p + 8].toInt() == 0) {
+                    val sz = le32(rec, p + 16).toInt(); val off = p + le16(rec, p + 20)
+                    if (off + sz <= rec.size) { totalSize = sz.toLong(); residentData = rec.copyOfRange(off, off + sz) }
+                } else {
+                    if (totalSize < 0) totalSize = le64(rec, p + 48)
+                    allRuns += parseRuns(rec, p + le16(rec, p + 32), p + len)
+                }
             }
             p += len
         }
-        return null
+
+        for (extId in extraMftIds) {
+            if (extId == mftId) continue
+            val extRec = readMft(extId) ?: continue
+            var ep = le16(extRec, 20)
+            while (ep + 8 <= extRec.size) {
+                val t = le32(extRec, ep).toInt(); if (t == -1) break
+                val len = le32(extRec, ep + 4).toInt(); if (len <= 0 || ep + len > extRec.size) break
+                if (t == 0x80 && le16(extRec, ep + 9) == 0 && extRec[ep + 8].toInt() != 0) {
+                    if (totalSize < 0) totalSize = le64(extRec, ep + 48)
+                    allRuns += parseRuns(extRec, ep + le16(extRec, ep + 32), ep + len)
+                }
+                ep += len
+            }
+        }
+
+        val res: Pair<Long, Any>? = when {
+            residentData != null -> totalSize to residentData
+            totalSize >= 0 && allRuns.isNotEmpty() -> totalSize to allRuns
+            else -> null
+        }
+        if (res != null) {
+            if (fileCache.size > 32) fileCache.remove(fileCache.keys.first())
+            fileCache[mftId] = res
+        }
+        return res
+    }
+    private fun extractAttrData(rec: ByteArray, p: Int, len: Int): ByteArray? {
+        if (rec[p + 8].toInt() == 0) {
+            val sz = le32(rec, p + 16).toInt(); val off = p + le16(rec, p + 20)
+            return if (off + sz <= rec.size) rec.copyOfRange(off, off + sz) else null
+        }
+        val sz = le64(rec, p + 48).toInt(); if (sz <= 0 || sz > 262144) return null
+        val out = ByteArray(sz); var pos = 0; val clusBytes = spc * bps
+        for ((lcn, clen) in parseRuns(rec, p + le16(rec, p + 32), p + len)) {
+            var curLba = pLba + (lcn * clusBytes) / blk
+            var secsLeft = (clen * clusBytes) / blk
+            while (secsLeft > 0 && pos < sz) {
+                val step = secsLeft.coerceAtMost(32L).toInt()
+                val buf = readSec(curLba, step) ?: return null
+                val copy = (sz - pos).coerceAtMost(buf.size)
+                System.arraycopy(buf, 0, out, pos, copy)
+                pos += copy; curLba += step; secsLeft -= step
+            }
+        }
+        return out
+    }
+
+    private fun parseAttrList(b: ByteArray, outIds: MutableSet<Long>) {
+        var p = 0
+        while (p + 26 <= b.size) {
+            val type = le32(b, p).toInt()
+            val entryLen = le16(b, p + 4)
+            if (entryLen < 26 || p + entryLen > b.size) break
+            if (type == 0x80) {
+                val ref = le64(b, p + 16) and 0x0000FFFFFFFFFFFFL
+                if (ref > 0) outIds += ref
+            }
+            p += entryLen
+        }
     }
 
     private fun findRun(runs: List<Pair<Long, Long>>, targetVcn: Long): Triple<Long, Long, Long>? {
@@ -137,6 +214,7 @@ object NtfsEngine {
         }
         return null
     }
+
     private fun initBpb(): Boolean {
         val s0 = readSec(0L, 1) ?: return false
         var target = if (isNtfs(s0)) 0L else -1L
