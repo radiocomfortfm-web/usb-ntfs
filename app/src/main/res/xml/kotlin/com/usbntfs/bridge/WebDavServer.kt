@@ -11,18 +11,25 @@ import java.net.URLEncoder
 import kotlin.concurrent.thread
 
 object WebDavServer {
-    private var server: ServerSocket? = null
+    @Volatile private var server: ServerSocket? = null
+    @Volatile private var starting = false
     val isRunning get() = server != null && !server!!.isClosed
 
     fun start(context: Context) {
-        if (isRunning) return
+        if (isRunning || starting) return
+        starting = true
         val appCtx = context.applicationContext
-        val ss = ServerSocket(8080, 16, InetAddress.getByName("127.0.0.1"))
-        server = ss
         thread(isDaemon = true) {
-            while (!ss.isClosed) {
-                val client = try { ss.accept() } catch (_: Exception) { break }
-                thread(isDaemon = true) { handle(appCtx, client) }
+            try {
+                val ss = ServerSocket(8080, 16, InetAddress.getByName("127.0.0.1"))
+                server = ss
+                while (!ss.isClosed) {
+                    val client = try { ss.accept() } catch (_: Exception) { break }
+                    thread(isDaemon = true) { handle(appCtx, client) }
+                }
+            } catch (_: Exception) {
+            } finally {
+                starting = false
             }
         }
     }
