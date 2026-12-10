@@ -1,13 +1,18 @@
 package com.usbntfs.bridge
 
+import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
+import android.os.Build
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
+import android.os.ProxyFileDescriptorCallback
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
-import kotlin.concurrent.thread
 
 class BridgeProvider : DocumentsProvider() {
     private val rootCols = arrayOf(
@@ -18,8 +23,13 @@ class BridgeProvider : DocumentsProvider() {
         Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE,
         Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS
     )
+    private var ioHandler: Handler? = null
 
-    override fun onCreate() = true
+    override fun onCreate(): Boolean {
+        val ht = HandlerThread("NtfsIo").apply { start() }
+        ioHandler = Handler(ht.looper)
+        return true
+    }
 
     override fun queryRoots(projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: rootCols).apply {
@@ -63,25 +73,36 @@ class BridgeProvider : DocumentsProvider() {
     override fun openDocument(
         documentId: String, mode: String, signal: CancellationSignal?
     ): ParcelFileDescriptor {
-        val mftId = documentId.substringBefore("|").toLong()
-        val pipe = ParcelFileDescriptor.createPipe()
+        val p = documentId.split("|")
+        val mftId = p[0].toLong()
+        val fileSize = p.getOrNull(2)?.toLongOrNull() ?: 0L
         val appCtx = context!!.applicationContext
-        thread(isDaemon = true) {
-            ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
-                try {
-                    NtfsEngine.streamFile(appCtx, mftId, out)
-                } catch (_: Exception) {
-                }
-            }
+
+        if (Build.VERSION.SDK_INT >= 26) {
+            val sm = appCtx.getSystemService(Context.STORAGE_SERVICE) as StorageManager
+            return sm.openProxyFileDescriptor(
+                ParcelFileDescriptor.MODE_READ_ONLY,
+                object : ProxyFileDescriptorCallback() {
+                    override fun onGetSize() = fileSize
+                    override fun onRead(offset: Long, size: Int, data: ByteArray) =
+                        NtfsEngine.readAt(appCtx, mftId, offset, size, data)
+                    override fun onRelease() {}
+                },
+                ioHandler!!
+            )
         }
-        return pipe[0]
+        throw UnsupportedOperationException("Android 8+ required")
     }
 
     private fun mime(n: String): String {
         val l = n.lowercase()
         return when {
             l.endsWith(".mp3") -> "audio/mpeg"
-            l.endsWith(".mp4") || l.endsWith(".mkv") || l.endsWith(".avi") -> "video/*"
+            l.endsWith(".mp4") -> "video/mp4"
+            l.endsWith(".mkv") -> "video/x-matroska"
+            l.endsWith(".avi") -> "video/x-msvideo"
+            l.endsWith(".mov") -> "video/quicktime"
+            l.endsWith(".wmv") -> "video/x-ms-wmv"
             l.endsWith(".jpg") || l.endsWith(".jpeg") -> "image/jpeg"
             l.endsWith(".png") -> "image/png"
             else -> "application/octet-stream"
