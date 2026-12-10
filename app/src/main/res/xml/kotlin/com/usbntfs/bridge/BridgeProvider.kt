@@ -1,6 +1,5 @@
 package com.usbntfs.bridge
 
-import android.content.Context
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.os.CancellationSignal
@@ -9,6 +8,7 @@ import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
 import java.io.File
+import java.io.FileOutputStream
 
 class BridgeProvider : DocumentsProvider() {
     private val rootCols = arrayOf(
@@ -16,7 +16,8 @@ class BridgeProvider : DocumentsProvider() {
     )
     private val docCols = arrayOf(
         Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
-        Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_FLAGS
+        Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE,
+        Document.COLUMN_LAST_MODIFIED, Document.COLUMN_FLAGS
     )
 
     override fun onCreate() = true
@@ -31,47 +32,64 @@ class BridgeProvider : DocumentsProvider() {
         }
 
     override fun isChildDocument(parentDocumentId: String, documentId: String) =
-        parentDocumentId == "root" && documentId != "root"
+        documentId != "root"
 
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: docCols).apply {
-            if (documentId == "root") addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L)
-            else addRow(this, documentId, documentId.removePrefix("[").removeSuffix("]"), mime(documentId), 0L)
+            if (documentId == "root") {
+                addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L, 0L)
+            } else {
+                val p = documentId.split("|")
+                val isDir = p.getOrNull(1) == "d"
+                val sz = p.getOrNull(2)?.toLongOrNull() ?: 0L
+                val tm = p.getOrNull(3)?.toLongOrNull() ?: 0L
+                val name = p.drop(4).joinToString("|").ifEmpty { documentId }
+                addRow(this, documentId, name, if (isDir) Document.MIME_TYPE_DIR else mime(name), sz, tm)
+            }
         }
 
     override fun queryChildDocuments(
         parentDocumentId: String, projection: Array<out String>?, sortOrder: String?
     ): Cursor = MatrixCursor(projection ?: docCols).apply {
-        if (parentDocumentId != "root") return@apply
-        val cached = context!!.getSharedPreferences("usb_cache", Context.MODE_PRIVATE)
-            .getString("last_scan", "") ?: ""
-        val ntfsBlock = cached.split("\n\n").firstOrNull { it.contains("NTFS LBA=") }
-        val lines = ntfsBlock?.lines()?.drop(1)?.filter { it.isNotBlank() }.orEmpty()
-        if (lines.isEmpty()) addRow(this, "empty.txt", "Сначала нажми Сканировать диск", "text/plain", 0L)
-        else lines.forEach { raw ->
-            val isDir = raw.startsWith("[") && raw.endsWith("]")
-            val clean = raw.removePrefix("[").removeSuffix("]")
-            addRow(this, raw, clean, if (isDir) Document.MIME_TYPE_DIR else mime(clean), 0L)
+        val mftId = if (parentDocumentId == "root") 5L
+        else parentDocumentId.substringBefore("|").toLongOrNull() ?: return@apply
+
+        val items = NtfsEngine.listDir(context!!, mftId)
+        for (it in items) {
+            val id = "${it.mftId}|${if (it.isDir) "d" else "f"}|${it.size}|${it.time}|${it.name}"
+            addRow(this, id, it.name, if (it.isDir) Document.MIME_TYPE_DIR else mime(it.name), it.size, it.time)
         }
     }
 
     override fun openDocument(
         documentId: String, mode: String, signal: CancellationSignal?
     ): ParcelFileDescriptor {
-        val f = File(context!!.cacheDir, "info.txt")
-        f.writeText("Файл: $documentId\n")
+        val mftId = documentId.substringBefore("|").toLong()
+        val f = File(context!!.cacheDir, "stream_$mftId.bin")
+        FileOutputStream(f).use { out ->
+            NtfsEngine.streamFile(context!!, mftId, out)
+        }
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    private fun mime(n: String) =
-        if (n.lowercase().endsWith(".mp3")) "audio/mpeg" else "application/octet-stream"
+    private fun mime(n: String): String {
+        val l = n.lowercase()
+        return when {
+            l.endsWith(".mp3") -> "audio/mpeg"
+            l.endsWith(".mp4") || l.endsWith(".mkv") || l.endsWith(".avi") -> "video/*"
+            l.endsWith(".jpg") || l.endsWith(".jpeg") -> "image/jpeg"
+            l.endsWith(".png") -> "image/png"
+            else -> "application/octet-stream"
+        }
+    }
 
-    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long) {
+    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long, time: Long) {
         c.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, id)
             .add(Document.COLUMN_DISPLAY_NAME, name)
             .add(Document.COLUMN_MIME_TYPE, mime)
             .add(Document.COLUMN_SIZE, size)
+            .add(Document.COLUMN_LAST_MODIFIED, time)
             .add(Document.COLUMN_FLAGS, 0)
     }
 }
