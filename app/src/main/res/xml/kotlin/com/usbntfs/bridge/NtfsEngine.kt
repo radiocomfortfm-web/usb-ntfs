@@ -10,6 +10,7 @@ data class NtfsItem(val mftId: Long, val name: String, val isDir: Boolean, val s
 
 object NtfsEngine {
     private var pLba = -1L; private var bps = 512; private var spc = 8; private var mftClus = 0L; private var recSz = 1024
+    private var mftRuns: List<Pair<Long, Long>> = emptyList()
 
     fun listDir(ctx: Context, mftId: Long): List<NtfsItem> = withDisk(ctx) { c, o, i, blk ->
         if (pLba < 0 && !initBpb(c, o, i, blk)) return@withDisk emptyList()
@@ -72,6 +73,7 @@ object NtfsEngine {
             }
         }
     }
+
     private fun initBpb(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, blk: Int): Boolean {
         val s0 = readSec(c, o, i, 0L, 1, blk) ?: return false
         var target = if (isNtfs(s0)) 0L else -1L
@@ -88,11 +90,40 @@ object NtfsEngine {
         val vbr = readSec(c, o, i, target, 1, blk) ?: return false
         pLba = target; bps = le16(vbr, 11); spc = vbr[13].toInt() and 0xFF; mftClus = le64(vbr, 48)
         val raw = vbr[64].toInt(); recSz = if (raw < 0) 1 shl (-raw) else raw * spc * bps
+        mftRuns = emptyList()
+        val mft0 = readMft(c, o, i, 0L, blk)
+        if (mft0 != null) {
+            var p = le16(mft0, 20)
+            while (p + 8 <= mft0.size) {
+                val t = le32(mft0, p).toInt(); if (t == -1) break
+                val len = le32(mft0, p + 4).toInt(); if (len <= 0 || p + len > mft0.size) break
+                if (t == 0x80 && mft0[p + 8].toInt() != 0) {
+                    mftRuns = parseRuns(mft0, p + le16(mft0, p + 32), p + len)
+                    break
+                }
+                p += len
+            }
+        }
         return true
     }
 
     private fun readMft(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, id: Long, blk: Int): ByteArray? {
-        val lba = pLba + (mftClus * spc * bps + id * recSz) / blk
+        val byteOffset = id * recSz
+        val clusBytes = (spc * bps).toLong()
+        val targetVcn = byteOffset / clusBytes
+        val offsetInClus = byteOffset % clusBytes
+        var targetLcn = mftClus + targetVcn
+        if (mftRuns.isNotEmpty()) {
+            var curVcn = 0L
+            for ((lcn, clen) in mftRuns) {
+                if (targetVcn >= curVcn && targetVcn < curVcn + clen) {
+                    targetLcn = lcn + (targetVcn - curVcn)
+                    break
+                }
+                curVcn += clen
+            }
+        }
+        val lba = pLba + (targetLcn * clusBytes + offsetInClus) / blk
         val rec = readSec(c, o, i, lba, recSz / blk, blk) ?: return null
         return if (fixup(rec, "FILE")) rec else null
     }
