@@ -51,25 +51,55 @@ object UsbProbe {
     private fun inspect(
         conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint, s0: ByteArray, blk: Int
     ): String {
-        val fs0 = detectFs(s0)
-        if (fs0 != null) return "без MBR: $fs0"
+        detectFs(s0)?.let { return "без MBR: $it" }
         val out = mutableListOf<String>()
         for (i in 0 until 4) {
             val o = 446 + i * 16
             val type = s0[o + 4].toInt() and 0xFF
             if (type == 0) continue
-            val lba = ByteBuffer.wrap(s0, o + 8, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-            val secs = ByteBuffer.wrap(s0, o + 12, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+            if (type == 0xEE) return inspectGpt(conn, epOut, epIn, blk)
+            val lba = le32(s0, o + 8)
+            val secs = le32(s0, o + 12)
             val mb = (secs * blk) / (1024L * 1024L)
-            if (type == 0xEE) {
-                out += "P${i + 1}: GPT (добавим в v0.3)"
-                continue
-            }
-            val vbr = readLba(conn, epOut, epIn, 10 + i, lba, blk)
-            val fs = vbr?.let { detectFs(it) } ?: "неизвестно"
+            val fs = readLba(conn, epOut, epIn, 10 + i, lba, blk)?.let { detectFs(it) } ?: "неизвестно"
             out += "P${i + 1}: type=0x%02X | %d МБ | %s".format(type, mb, fs)
         }
         return if (out.isEmpty()) "разделов нет" else out.joinToString("\n")
+    }
+
+    private fun inspectGpt(
+        conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint, blk: Int
+    ): String {
+        val hdr = readLba(conn, epOut, epIn, 20, 1L, blk) ?: return "GPT: LBA1 не читается"
+        if (hdr.copyOfRange(0, 8).decodeToString() != "EFI PART") return "GPT: битый заголовок"
+        val partLba = le64(hdr, 72)
+        val count = le32(hdr, 80).toInt().coerceAtMost(128)
+        val entrySize = le32(hdr, 84).toInt()
+        if (entrySize < 128) return "GPT: странный entrySize=$entrySize"
+
+        val perSec = blk / entrySize
+        val out = mutableListOf<String>()
+        var tag = 30
+        var cachedLba = -1L
+        var sec: ByteArray? = null
+
+        for (i in 0 until count) {
+            val targetLba = partLba + (i / perSec)
+            if (targetLba != cachedLba) {
+                sec = readLba(conn, epOut, epIn, tag++, targetLba, blk) ?: break
+                cachedLba = targetLba
+            }
+            val off = (i % perSec) * entrySize
+            val s = sec ?: break
+            if ((0 until 16).all { s[off + it].toInt() == 0 }) continue
+            val first = le64(s, off + 32)
+            val last = le64(s, off + 40)
+            if (last < first) continue
+            val mb = ((last - first + 1L) * blk) / (1024L * 1024L)
+            val fs = readLba(conn, epOut, epIn, tag++, first, blk)?.let { detectFs(it) } ?: "неизвестно"
+            out += "GPT#${out.size + 1}: LBA=$first | $mb МБ | $fs"
+        }
+        return if (out.isEmpty()) "GPT: разделов нет" else out.joinToString("\n")
     }
 
     private fun detectFs(s: ByteArray): String? {
@@ -83,6 +113,12 @@ object UsbProbe {
         if (s.copyOfRange(54, 59).decodeToString() == "FAT12") return "FAT12"
         return null
     }
+
+    private fun le32(b: ByteArray, o: Int) =
+        ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+
+    private fun le64(b: ByteArray, o: Int) =
+        ByteBuffer.wrap(b, o, 8).order(ByteOrder.LITTLE_ENDIAN).long
 
     private fun readLba(
         conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint, tag: Int, lba: Long, blk: Int
