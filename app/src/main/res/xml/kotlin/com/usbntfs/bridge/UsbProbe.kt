@@ -27,7 +27,6 @@ object UsbProbe {
         val epOut = (0 until intf.endpointCount).map { intf.getEndpoint(it) }
             .firstOrNull { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_OUT }
         if (epIn == null || epOut == null) return "${vidPid(dev)} — нет bulk EP"
-
         val conn = mgr.openDevice(dev) ?: return "${vidPid(dev)} — не открылось"
         try {
             if (!conn.claimInterface(intf, true)) return "${vidPid(dev)} — интерфейс занят"
@@ -36,124 +35,108 @@ object UsbProbe {
             val cap = xfer(conn, epOut, epIn, 2, ByteArray(10).also { it[0] = 0x25 }, 8)
                 ?: return "${vidPid(dev)} | $name | носителя нет"
             val bb = ByteBuffer.wrap(cap).order(ByteOrder.BIG_ENDIAN)
-            val lastLba = bb.int.toLong() and 0xFFFFFFFFL
+            bb.int
             val blk = bb.int
-            val mb = ((lastLba + 1L) * blk) / (1024L * 1024L)
-            val s0 = readLba(conn, epOut, epIn, 3, 0L, blk)
-                ?: return "${vidPid(dev)} | $name | ${mb} МБ | LBA0 не читается"
-            return "${vidPid(dev)} | $name | ${mb} МБ (${blk}B)\n${inspect(conn, epOut, epIn, s0, blk)}"
+            val ntfs = findNtfsLba(conn, epOut, epIn, blk) ?: return "${vidPid(dev)} | $name | NTFS не найден"
+            val items = ntfsRoot(conn, epOut, epIn, ntfs, blk)
+            return "${vidPid(dev)} | $name | NTFS LBA=$ntfs\n" +
+                if (items.isEmpty()) "корень пуст или большой каталог" else items.joinToString("\n")
         } finally {
             conn.releaseInterface(intf)
             conn.close()
         }
     }
 
-    private fun inspect(
-        conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint, s0: ByteArray, blk: Int
-    ): String {
-        detectFs(s0)?.let { return "без MBR: $it" }
-        val out = mutableListOf<String>()
-        for (i in 0 until 4) {
-            val o = 446 + i * 16
-            val type = s0[o + 4].toInt() and 0xFF
-            if (type == 0) continue
-            if (type == 0xEE) return inspectGpt(conn, epOut, epIn, blk)
-            val lba = le32(s0, o + 8)
-            val secs = le32(s0, o + 12)
-            val mb = (secs * blk) / (1024L * 1024L)
-            val fs = readLba(conn, epOut, epIn, 10 + i, lba, blk)?.let { detectFs(it) } ?: "неизвестно"
-            out += "P${i + 1}: type=0x%02X | %d МБ | %s".format(type, mb, fs)
+    private fun findNtfsLba(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, blk: Int): Long? {
+        val s0 = readSec(c, o, i, 3, 0L, 1, blk) ?: return null
+        if (isNtfs(s0)) return 0L
+        for (p in 0 until 4) {
+            val off = 446 + p * 16
+            val t = s0[off + 4].toInt() and 0xFF
+            if (t == 0) continue
+            if (t == 0xEE) return findGptNtfs(c, o, i, blk)
+            val lba = le32(s0, off + 8)
+            if (readSec(c, o, i, 10 + p, lba, 1, blk)?.let(::isNtfs) == true) return lba
         }
-        return if (out.isEmpty()) "разделов нет" else out.joinToString("\n")
-    }
-
-    private fun inspectGpt(
-        conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint, blk: Int
-    ): String {
-        val hdr = readLba(conn, epOut, epIn, 20, 1L, blk) ?: return "GPT: LBA1 не читается"
-        if (hdr.copyOfRange(0, 8).decodeToString() != "EFI PART") return "GPT: битый заголовок"
-        val partLba = le64(hdr, 72)
-        val count = le32(hdr, 80).toInt().coerceAtMost(128)
-        val entrySize = le32(hdr, 84).toInt()
-        if (entrySize < 128) return "GPT: странный entrySize=$entrySize"
-
-        val perSec = blk / entrySize
-        val out = mutableListOf<String>()
-        var tag = 30
-        var cachedLba = -1L
-        var sec: ByteArray? = null
-
-        for (i in 0 until count) {
-            val targetLba = partLba + (i / perSec)
-            if (targetLba != cachedLba) {
-                sec = readLba(conn, epOut, epIn, tag++, targetLba, blk) ?: break
-                cachedLba = targetLba
-            }
-            val off = (i % perSec) * entrySize
-            val s = sec ?: break
-            if ((0 until 16).all { s[off + it].toInt() == 0 }) continue
-            val first = le64(s, off + 32)
-            val last = le64(s, off + 40)
-            if (last < first) continue
-            val mb = ((last - first + 1L) * blk) / (1024L * 1024L)
-            val fs = readLba(conn, epOut, epIn, tag++, first, blk)?.let { detectFs(it) } ?: "неизвестно"
-            out += "GPT#${out.size + 1}: LBA=$first | $mb МБ | $fs"
-        }
-        return if (out.isEmpty()) "GPT: разделов нет" else out.joinToString("\n")
-    }
-
-    private fun detectFs(s: ByteArray): String? {
-        if (s.size < 512) return null
-        val oem = s.copyOfRange(3, 11).decodeToString()
-        if (oem.startsWith("NTFS")) return "NTFS"
-        if (oem.startsWith("EXFAT")) return "exFAT"
-        if ((s[510].toInt() and 0xFF) != 0x55 || (s[511].toInt() and 0xFF) != 0xAA) return null
-        if (s.copyOfRange(82, 87).decodeToString() == "FAT32") return "FAT32"
-        if (s.copyOfRange(54, 59).decodeToString() == "FAT16") return "FAT16"
-        if (s.copyOfRange(54, 59).decodeToString() == "FAT12") return "FAT12"
         return null
     }
 
-    private fun le32(b: ByteArray, o: Int) =
-        ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
-
-    private fun le64(b: ByteArray, o: Int) =
-        ByteBuffer.wrap(b, o, 8).order(ByteOrder.LITTLE_ENDIAN).long
-
-    private fun readLba(
-        conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint, tag: Int, lba: Long, blk: Int
-    ): ByteArray? {
-        val cdb = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN)
-            .put(0x28).put(0).putInt(lba.toInt()).put(0).putShort(1).put(0).array()
-        return xfer(conn, epOut, epIn, tag, cdb, blk)
+    private fun findGptNtfs(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, blk: Int): Long? {
+        val hdr = readSec(c, o, i, 20, 1L, 1, blk) ?: return null
+        val pLba = le64(hdr, 72)
+        val cnt = le32(hdr, 80).toInt().coerceAtMost(32)
+        val esz = le32(hdr, 84).toInt().coerceAtLeast(128)
+        for (idx in 0 until cnt) {
+            val sec = readSec(c, o, i, 30 + idx, pLba + (idx * esz) / blk, 1, blk) ?: break
+            val off = (idx * esz) % blk
+            if ((0 until 16).all { sec[off + it].toInt() == 0 }) continue
+            val first = le64(sec, off + 32)
+            if (readSec(c, o, i, 70 + idx, first, 1, blk)?.let(::isNtfs) == true) return first
+        }
+        return null
     }
 
-    private fun xfer(
-        conn: UsbDeviceConnection, epOut: UsbEndpoint, epIn: UsbEndpoint,
-        tag: Int, cdb: ByteArray, len: Int
-    ): ByteArray? {
-        val cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(0x43425355).putInt(tag).putInt(len)
-            .put(0x80.toByte()).put(0).put(cdb.size.toByte()).put(cdb).array()
-        if (conn.bulkTransfer(epOut, cbw, cbw.size, 3000) != 31) return null
-        val data = ByteArray(len)
-        var got = 0
-        while (got < len) {
-            val n = conn.bulkTransfer(epIn, data, got, len - got, 3000)
-            if (n <= 0) return null
-            got += n
+    private fun ntfsRoot(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, pLba: Long, blk: Int): List<String> {
+        val vbr = readSec(c, o, i, 90, pLba, 1, blk) ?: return emptyList()
+        val bps = le16(vbr, 11)
+        val spc = vbr[13].toInt() and 0xFF
+        val mft = le64(vbr, 48)
+        val raw = vbr[64].toInt()
+        val recSz = if (raw < 0) 1 shl (-raw) else raw * spc * bps
+        val rec = readSec(c, o, i, 91, pLba + (mft * spc * bps + 5L * recSz) / blk, recSz / blk, blk) ?: return emptyList()
+        if (rec.copyOfRange(0, 4).decodeToString() != "FILE") return emptyList()
+        val usaOff = le16(rec, 4); val usaCnt = le16(rec, 6)
+        for (k in 1 until usaCnt) {
+            val end = k * bps - 2
+            if (end + 1 < rec.size) { rec[end] = rec[usaOff + k * 2]; rec[end + 1] = rec[usaOff + k * 2 + 1] }
         }
-        val csw = ByteArray(13)
-        if (conn.bulkTransfer(epIn, csw, 13, 3000) != 13) return null
+        val out = linkedSetOf<String>()
+        var p = le16(rec, 20)
+        while (p + 8 <= rec.size) {
+            val t = le32(rec, p).toInt(); if (t == -1) break
+            val len = le32(rec, p + 4).toInt(); if (len <= 0 || p + len > rec.size) break
+            if (t == 0x90 && rec[p + 8].toInt() == 0) {
+                val vOff = p + le16(rec, p + 20); val vEnd = vOff + le32(rec, p + 16).toInt()
+                var e = vOff + 16 + le32(rec, vOff + 16).toInt()
+                while (e + 16 <= vEnd && e + 16 <= rec.size) {
+                    val eLen = le16(rec, e + 8); val mLen = le16(rec, e + 10)
+                    if ((le32(rec, e + 12).toInt() and 2) != 0 || eLen < 16 || e + eLen > vEnd) break
+                    if (mLen >= 66) {
+                        val nLen = rec[e + 80].toInt() and 0xFF; val ns = rec[e + 81].toInt() and 0xFF
+                        if (ns != 2 && e + 82 + nLen * 2 <= e + eLen) {
+                            val nm = String(rec, e + 82, nLen * 2, Charsets.UTF_16LE)
+                            val dir = (le32(rec, e + 72) and 0x10000000L) != 0L
+                            if (!nm.startsWith("$") && nm != ".") out += if (dir) "[$nm]" else nm
+                        }
+                    }
+                    e += eLen
+                }
+            }
+            p += len
+        }
+        return out.sorted()
+    }
+
+    private fun isNtfs(s: ByteArray) = s.size >= 512 && s.copyOfRange(3, 11).decodeToString().startsWith("NTFS")
+    private fun le16(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+    private fun le32(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xFFFFFFFFL
+    private fun le64(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 8).order(ByteOrder.LITTLE_ENDIAN).long
+
+    private fun readSec(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, tag: Int, lba: Long, cnt: Int, blk: Int): ByteArray? {
+        val cdb = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN).put(0x28).put(0).putInt(lba.toInt()).put(0).putShort(cnt.toShort()).put(0).array()
+        return xfer(c, o, i, tag, cdb, cnt * blk)
+    }
+
+    private fun xfer(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, tag: Int, cdb: ByteArray, len: Int): ByteArray? {
+        val cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN).putInt(0x43425355).putInt(tag).putInt(len).put(0x80.toByte()).put(0).put(cdb.size.toByte()).put(cdb).array()
+        if (c.bulkTransfer(o, cbw, 31, 3000) != 31) return null
+        val data = ByteArray(len); var got = 0
+        while (got < len) { val n = c.bulkTransfer(i, data, got, len - got, 3000); if (n <= 0) return null; got += n }
+        val csw = ByteArray(13); if (c.bulkTransfer(i, csw, 13, 3000) != 13) return null
         return if (csw[12].toInt() == 0) data else null
     }
 
-    private fun findBot(d: UsbDevice) = (0 until d.interfaceCount)
-        .map { d.getInterface(it) }
-        .firstOrNull {
-            it.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE &&
-                it.interfaceSubclass == 6 && it.interfaceProtocol == 80
-        }
-
+    private fun findBot(d: UsbDevice) = (0 until d.interfaceCount).map { d.getInterface(it) }
+        .firstOrNull { it.interfaceClass == UsbConstants.USB_CLASS_MASS_STORAGE && it.interfaceSubclass == 6 && it.interfaceProtocol == 80 }
     private fun vidPid(d: UsbDevice) = "%04X:%04X".format(d.vendorId, d.productId)
 }
