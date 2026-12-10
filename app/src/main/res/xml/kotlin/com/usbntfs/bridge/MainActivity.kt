@@ -15,14 +15,23 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WebDavServer.start(this)
         out = TextView(this).apply { setPadding(32, 32, 32, 32) }
         val btn = Button(this).apply {
             text = "Проверить USB"
             setOnClickListener { refresh() }
         }
+        val tcBtn = Button(this).apply {
+            text = "Открыть в Total Commander"
+            setOnClickListener {
+                val tc = packageManager.getLaunchIntentForPackage("com.ghisler.android.TotalCommander")
+                if (tc != null) startActivity(tc)
+            }
+        }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(btn)
+            addView(tcBtn)
             addView(out)
         })
         refresh()
@@ -30,6 +39,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        WebDavServer.start(this)
         refresh()
     }
 
@@ -40,6 +50,7 @@ class MainActivity : Activity() {
             val pi = PendingIntent.getBroadcast(this, 0, Intent("com.usbntfs.USB_PERM"), flags)
             mgr.requestPermission(dev, pi)
         }
-        out.text = UsbProbe.scan(this)
+        val status = if (WebDavServer.isRunning) "Мост: http://127.0.0" else ""
+        out.text = status + UsbProbe.scan(this)
     }
 }
