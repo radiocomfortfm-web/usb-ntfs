@@ -24,46 +24,50 @@ class BridgeProvider : DocumentsProvider() {
         MatrixCursor(projection ?: rootCols).apply {
             newRow()
                 .add(Root.COLUMN_ROOT_ID, "usb")
-                .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY)
+                .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD)
                 .add(Root.COLUMN_TITLE, "USB NTFS")
                 .add(Root.COLUMN_DOCUMENT_ID, "root")
         }
 
+    override fun isChildDocument(parentDocumentId: String, documentId: String) =
+        parentDocumentId == "root" && documentId != "root"
+
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: docCols).apply {
-            if (documentId == "root") addDir(this, "root", "USB NTFS")
-            else addTxt(this, "status.txt")
+            if (documentId == "root") addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L)
+            else addRow(this, documentId, documentId, mime(documentId), 0L)
         }
 
     override fun queryChildDocuments(
         parentDocumentId: String, projection: Array<out String>?, sortOrder: String?
     ): Cursor = MatrixCursor(projection ?: docCols).apply {
-        if (parentDocumentId == "root") addTxt(this, "status.txt")
+        if (parentDocumentId != "root") return@apply
+        val lines = UsbProbe.scan(context!!).lines().drop(1)
+        if (lines.isEmpty()) addRow(this, "empty.txt", "empty.txt", "text/plain", 0L)
+        else lines.forEach { name ->
+            val clean = name.removePrefix("[").removeSuffix("]")
+            val isDir = name.startsWith("[") && name.endsWith("]")
+            addRow(this, name, clean, if (isDir) Document.MIME_TYPE_DIR else mime(clean), 0L)
+        }
     }
 
     override fun openDocument(
         documentId: String, mode: String, signal: CancellationSignal?
     ): ParcelFileDescriptor {
-        val f = File(context!!.cacheDir, "status.txt")
-        f.writeText(UsbProbe.scan(context!!) + "\n")
+        val f = File(context!!.cacheDir, "info.txt")
+        f.writeText("Файл: $documentId\nЧтение содержимого добавим следующим шагом.\n")
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
-    private fun addDir(c: MatrixCursor, id: String, name: String) {
+    private fun mime(n: String) =
+        if (n.lowercase().endsWith(".mp3")) "audio/mpeg" else "application/octet-stream"
+
+    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long) {
         c.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, id)
             .add(Document.COLUMN_DISPLAY_NAME, name)
-            .add(Document.COLUMN_MIME_TYPE, Document.MIME_TYPE_DIR)
-            .add(Document.COLUMN_SIZE, 0L)
-            .add(Document.COLUMN_FLAGS, 0)
-    }
-
-    private fun addTxt(c: MatrixCursor, name: String) {
-        c.newRow()
-            .add(Document.COLUMN_DOCUMENT_ID, name)
-            .add(Document.COLUMN_DISPLAY_NAME, name)
-            .add(Document.COLUMN_MIME_TYPE, "text/plain")
-            .add(Document.COLUMN_SIZE, UsbProbe.scan(context!!).toByteArray().size.toLong() + 1L)
+            .add(Document.COLUMN_MIME_TYPE, mime)
+            .add(Document.COLUMN_SIZE, size)
             .add(Document.COLUMN_FLAGS, 0)
     }
 }
