@@ -35,19 +35,21 @@ class BridgeProvider : DocumentsProvider() {
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: docCols).apply {
             if (documentId == "root") addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L)
-            else addRow(this, documentId, documentId, mime(documentId), 0L)
+            else addRow(this, documentId, documentId.removePrefix("[").removeSuffix("]"), mime(documentId), 0L)
         }
 
     override fun queryChildDocuments(
         parentDocumentId: String, projection: Array<out String>?, sortOrder: String?
     ): Cursor = MatrixCursor(projection ?: docCols).apply {
         if (parentDocumentId != "root") return@apply
-        val lines = UsbProbe.scan(context!!).lines().drop(1)
-        if (lines.isEmpty()) addRow(this, "empty.txt", "empty.txt", "text/plain", 0L)
-        else lines.forEach { name ->
-            val clean = name.removePrefix("[").removeSuffix("]")
-            val isDir = name.startsWith("[") && name.endsWith("]")
-            addRow(this, name, clean, if (isDir) Document.MIME_TYPE_DIR else mime(clean), 0L)
+        val blocks = UsbProbe.scan(context!!).split("\n\n")
+        val ntfsBlock = blocks.firstOrNull { it.contains("NTFS LBA=") }
+        val lines = ntfsBlock?.lines()?.drop(1)?.filter { it.isNotBlank() }.orEmpty()
+        if (lines.isEmpty()) addRow(this, "empty.txt", "Диск не найден", "text/plain", 0L)
+        else lines.forEach { raw ->
+            val isDir = raw.startsWith("[") && raw.endsWith("]")
+            val clean = raw.removePrefix("[").removeSuffix("]")
+            addRow(this, raw, clean, if (isDir) Document.MIME_TYPE_DIR else mime(clean), 0L)
         }
     }
 
@@ -55,7 +57,7 @@ class BridgeProvider : DocumentsProvider() {
         documentId: String, mode: String, signal: CancellationSignal?
     ): ParcelFileDescriptor {
         val f = File(context!!.cacheDir, "info.txt")
-        f.writeText("Файл: $documentId\nЧтение содержимого добавим следующим шагом.\n")
+        f.writeText("Файл: $documentId\n")
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
