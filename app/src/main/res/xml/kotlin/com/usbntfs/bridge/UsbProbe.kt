@@ -40,7 +40,7 @@ object UsbProbe {
             val ntfs = findNtfsLba(conn, epOut, epIn, blk) ?: return "${vidPid(dev)} | $name | NTFS не найден"
             val items = ntfsRoot(conn, epOut, epIn, ntfs, blk)
             return "${vidPid(dev)} | $name | NTFS LBA=$ntfs\n" +
-                if (items.isEmpty()) "корень пуст или большой каталог" else items.joinToString("\n")
+                if (items.isEmpty()) "корень пуст" else items.joinToString("\n")
         } finally {
             conn.releaseInterface(intf)
             conn.close()
@@ -84,37 +84,82 @@ object UsbProbe {
         val raw = vbr[64].toInt()
         val recSz = if (raw < 0) 1 shl (-raw) else raw * spc * bps
         val rec = readSec(c, o, i, 91, pLba + (mft * spc * bps + 5L * recSz) / blk, recSz / blk, blk) ?: return emptyList()
-        if (rec.copyOfRange(0, 4).decodeToString() != "FILE") return emptyList()
-        val usaOff = le16(rec, 4); val usaCnt = le16(rec, 6)
-        for (k in 1 until usaCnt) {
-            val end = k * bps - 2
-            if (end + 1 < rec.size) { rec[end] = rec[usaOff + k * 2]; rec[end + 1] = rec[usaOff + k * 2 + 1] }
-        }
+        if (!fixup(rec, "FILE", bps)) return emptyList()
+
         val out = linkedSetOf<String>()
+        var idxBlkSz = spc * bps
+        var tag = 100
         var p = le16(rec, 20)
         while (p + 8 <= rec.size) {
             val t = le32(rec, p).toInt(); if (t == -1) break
             val len = le32(rec, p + 4).toInt(); if (len <= 0 || p + len > rec.size) break
             if (t == 0x90 && rec[p + 8].toInt() == 0) {
                 val vOff = p + le16(rec, p + 20); val vEnd = vOff + le32(rec, p + 16).toInt()
-                var e = vOff + 16 + le32(rec, vOff + 16).toInt()
-                while (e + 16 <= vEnd && e + 16 <= rec.size) {
-                    val eLen = le16(rec, e + 8); val mLen = le16(rec, e + 10)
-                    if ((le32(rec, e + 12).toInt() and 2) != 0 || eLen < 16 || e + eLen > vEnd) break
-                    if (mLen >= 66) {
-                        val nLen = rec[e + 80].toInt() and 0xFF; val ns = rec[e + 81].toInt() and 0xFF
-                        if (ns != 2 && e + 82 + nLen * 2 <= e + eLen) {
-                            val nm = String(rec, e + 82, nLen * 2, Charsets.UTF_16LE)
-                            val dir = (le32(rec, e + 72) and 0x10000000L) != 0L
-                            if (!nm.startsWith("$") && nm != ".") out += if (dir) "[$nm]" else nm
+                idxBlkSz = le32(rec, vOff + 8).toInt().coerceAtLeast(512)
+                parseEntries(rec, vOff + 16 + le32(rec, vOff + 16).toInt(), vEnd, out)
+            } else if (t == 0xA0 && rec[p + 8].toInt() != 0) {
+                val runsOff = p + le16(rec, p + 32)
+                val secPerIdx = idxBlkSz / blk
+                for ((lcn, clen) in parseRuns(rec, runsOff, p + len)) {
+                    val totalSec = (clen * spc * bps) / blk
+                    var sOff = 0L
+                    while (sOff + secPerIdx <= totalSec) {
+                        val ib = readSec(c, o, i, tag++, pLba + (lcn * spc * bps) / blk + sOff, secPerIdx, blk)
+                        if (ib != null && fixup(ib, "INDX", bps)) {
+                            parseEntries(ib, 24 + le32(ib, 24).toInt(), ib.size, out)
                         }
+                        sOff += secPerIdx
                     }
-                    e += eLen
                 }
             }
             p += len
         }
         return out.sorted()
+    }
+
+    private fun parseRuns(b: ByteArray, start: Int, end: Int): List<Pair<Long, Long>> {
+        val runs = mutableListOf<Pair<Long, Long>>()
+        var p = start; var curLcn = 0L
+        while (p < end) {
+            val hdr = b[p++].toInt() and 0xFF; if (hdr == 0) break
+            val lenSz = hdr and 0x0F; val offSz = (hdr ushr 4) and 0x0F
+            if (p + lenSz + offSz > end || lenSz == 0 || offSz == 0) break
+            var clen = 0L; for (k in 0 until lenSz) clen = clen or ((b[p + k].toLong() and 0xFFL) shl (8 * k))
+            p += lenSz
+            var rel = 0L; for (k in 0 until offSz) rel = rel or ((b[p + k].toLong() and 0xFFL) shl (8 * k))
+            if ((b[p + offSz - 1].toInt() and 0x80) != 0) for (k in offSz until 8) rel = rel or (0xFFL shl (8 * k))
+            p += offSz
+            curLcn += rel
+            runs += curLcn to clen
+        }
+        return runs
+    }
+
+    private fun parseEntries(b: ByteArray, start: Int, end: Int, out: MutableSet<String>) {
+        var e = start
+        while (e + 16 <= end && e + 16 <= b.size) {
+            val eLen = le16(b, e + 8); val mLen = le16(b, e + 10)
+            if ((le32(b, e + 12).toInt() and 2) != 0 || eLen < 16 || e + eLen > end) break
+            if (mLen >= 66) {
+                val nLen = b[e + 80].toInt() and 0xFF; val ns = b[e + 81].toInt() and 0xFF
+                if (ns != 2 && e + 82 + nLen * 2 <= e + eLen) {
+                    val nm = String(b, e + 82, nLen * 2, Charsets.UTF_16LE)
+                    val dir = (le32(b, e + 72) and 0x10000000L) != 0L
+                    if (!nm.startsWith("$") && nm != ".") out += if (dir) "[$nm]" else nm
+                }
+            }
+            e += eLen
+        }
+    }
+
+    private fun fixup(b: ByteArray, sig: String, bps: Int): Boolean {
+        if (b.size < 8 || b.copyOfRange(0, 4).decodeToString() != sig) return false
+        val usaOff = le16(b, 4); val usaCnt = le16(b, 6)
+        for (k in 1 until usaCnt) {
+            val end = k * bps - 2
+            if (end + 1 < b.size) { b[end] = b[usaOff + k * 2]; b[end + 1] = b[usaOff + k * 2 + 1] }
+        }
+        return true
     }
 
     private fun isNtfs(s: ByteArray) = s.size >= 512 && s.copyOfRange(3, 11).decodeToString().startsWith("NTFS")
