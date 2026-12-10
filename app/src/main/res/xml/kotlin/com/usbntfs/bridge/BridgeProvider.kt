@@ -24,7 +24,7 @@ class BridgeProvider : DocumentsProvider() {
         MatrixCursor(projection ?: rootCols).apply {
             newRow()
                 .add(Root.COLUMN_ROOT_ID, "usb")
-                .add(Root.COLUMN_FLAGS, Root.FLAG_LOCAL_ONLY or Root.FLAG_SUPPORTS_IS_CHILD)
+                .add(Root.COLUMN_FLAGS, Root.FLAG_SUPPORTS_IS_CHILD or Root.FLAG_SUPPORTS_CREATE)
                 .add(Root.COLUMN_TITLE, "USB NTFS")
                 .add(Root.COLUMN_DOCUMENT_ID, "root")
         }
