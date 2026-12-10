@@ -16,13 +16,16 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        out = TextView(this).apply { setPadding(32, 32, 32, 32) }
+        out = TextView(this).apply {
+            setPadding(32, 32, 32, 32)
+            text = "Нажми «Сканировать диск»"
+        }
         val btn = Button(this).apply {
-            text = "Проверить USB"
-            setOnClickListener { refresh() }
+            text = "1. Сканировать диск"
+            setOnClickListener { scanDisk() }
         }
         val tcBtn = Button(this).apply {
-            text = "Открыть в Total Commander"
+            text = "2. Открыть Total Commander"
             setOnClickListener {
                 val tc = packageManager.getLaunchIntentForPackage("com.ghisler.android.TotalCommander")
                 if (tc != null) startActivity(tc)
@@ -35,23 +38,22 @@ class MainActivity : Activity() {
             addView(tcBtn)
             addView(scroll)
         })
-        refresh()
     }
 
-    override fun onResume() {
-        super.onResume()
-        refresh()
-    }
-
-    private fun refresh() {
+    private fun scanDisk() {
         try {
-            UsbProbe.firstNeedingPermission(this)?.let { dev ->
+            val dev = UsbProbe.firstNeedingPermission(this)
+            if (dev != null) {
                 val mgr = getSystemService(USB_SERVICE) as UsbManager
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val pi = PendingIntent.getBroadcast(this, 0, Intent("com.usbntfs.USB_PERM"), flags)
                 mgr.requestPermission(dev, pi)
+                out.text = "Дай разрешение на USB и нажми кнопку ещё раз"
+                return
             }
-            out.text = UsbProbe.scan(this)
+            val result = UsbProbe.scan(this)
+            getSharedPreferences("usb_cache", MODE_PRIVATE).edit().putString("last_scan", result).apply()
+            out.text = result
         } catch (e: Exception) {
             out.text = "Ошибка: ${e.message}"
         }
