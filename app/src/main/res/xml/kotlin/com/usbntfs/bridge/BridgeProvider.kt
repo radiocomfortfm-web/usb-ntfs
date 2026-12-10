@@ -7,8 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract.Document
 import android.provider.DocumentsContract.Root
 import android.provider.DocumentsProvider
-import java.io.File
-import java.io.FileOutputStream
+import kotlin.concurrent.thread
 
 class BridgeProvider : DocumentsProvider() {
     private val rootCols = arrayOf(
@@ -65,11 +64,17 @@ class BridgeProvider : DocumentsProvider() {
         documentId: String, mode: String, signal: CancellationSignal?
     ): ParcelFileDescriptor {
         val mftId = documentId.substringBefore("|").toLong()
-        val f = File(context!!.cacheDir, "stream_$mftId.bin")
-        FileOutputStream(f).use { out ->
-            NtfsEngine.streamFile(context!!, mftId, out)
+        val pipe = ParcelFileDescriptor.createPipe()
+        val appCtx = context!!.applicationContext
+        thread(isDaemon = true) {
+            ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+                try {
+                    NtfsEngine.streamFile(appCtx, mftId, out)
+                } catch (_: Exception) {
+                }
+            }
         }
-        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+        return pipe[0]
     }
 
     private fun mime(n: String): String {
