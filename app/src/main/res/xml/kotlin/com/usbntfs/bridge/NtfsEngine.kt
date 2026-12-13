@@ -19,6 +19,7 @@ object NtfsEngine {
     private var mftRuns: List<Pair<Long, Long>> = emptyList()
     private var bmpRuns: List<Pair<Long, Long>> = emptyList()
     var lastErr = ""
+    private var tagSeq = 1
 
     @Synchronized
     fun reset() {
@@ -628,7 +629,7 @@ object NtfsEngine {
     private fun xfer(c: UsbDeviceConnection, o: UsbEndpoint, i: UsbEndpoint, tag: Int, cdb: ByteArray, len: Int, isOut: Boolean, outData: ByteArray? = null): ByteArray? {
         val flags = if (isOut) 0x00.toByte() else 0x80.toByte()
         val cbw = ByteBuffer.allocate(31).order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(0x43425355).putInt(tag).putInt(len).put(flags).put(0).put(cdb.size.toByte()).put(cdb).array()
+            .putInt(0x43425355).putInt(tagSeq++).putInt(len).put(flags).put(0).put(cdb.size.toByte()).put(cdb).array()
         if (c.bulkTransfer(o, cbw, 31, 4000) != 31) return null
         if (isOut) {
             var sent = 0
