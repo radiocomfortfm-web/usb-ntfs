@@ -38,14 +38,9 @@ object NtfsEngine {
             val outEp = (0 until i.endpointCount).map { i.getEndpoint(it) }.firstOrNull { it.type == 2 && it.direction == 0 } ?: continue
             val c = mgr.openDevice(dev) ?: continue
             if (!c.claimInterface(i, true)) { c.close(); continue }
-            var cap: ByteArray? = null
-            for (tryIdx in 1..3) {
-                cap = xfer(c, outEp, inEp, tryIdx, ByteArray(10).also { it[0] = 0x25 }, 8, false)
-                if (cap != null) break
-                Thread.sleep(150)
-            }
+            xfer(c, outEp, inEp, 1, byteArrayOf(0x12, 0, 0, 0, 36, 0), 36, false)
+            val cap = xfer(c, outEp, inEp, 2, ByteArray(10).also { it[0] = 0x25 }, 8, false)
             if (cap == null) { c.releaseInterface(i); c.close(); continue }
-
             val bb = ByteBuffer.wrap(cap).order(ByteOrder.BIG_ENDIAN)
             bb.int
             val b = bb.int
@@ -62,28 +57,29 @@ object NtfsEngine {
         var start = -1L
         if (isNtfs(s0)) start = 0L
         else {
-            val hdr = readSec(1, 1) ?: return false
-            if (String(hdr, 0, 8) == "EFI PART") {
-                val pLba = le64(hdr, 72)
-                val cnt = le32(hdr, 80).toInt().coerceAtMost(32)
-                val esz = le32(hdr, 84).toInt().coerceAtLeast(128)
-                for (idx in 0 until cnt) {
-                    val sec = readSec(pLba + (idx * esz) / blk, 1) ?: break
-                    val off = (idx * esz) % blk
-                    val first = le64(sec, off + 32)
-                    if (first > 0) {
-                        val vbr = readSec(first, 1) ?: continue
-                        if (isNtfs(vbr)) { start = first; break }
+            for (p in 0 until 4) {
+                val off = 446 + p * 16
+                val t = s0[off + 4].toInt() and 0xFF
+                if (t == 0) continue
+                if (t == 0xEE) {
+                    val hdr = readSec(1, 1) ?: break
+                    val pLba = le64(hdr, 72)
+                    val cnt = le32(hdr, 80).toInt().coerceAtMost(32)
+                    val esz = le32(hdr, 84).toInt().coerceAtLeast(128)
+                    for (idx in 0 until cnt) {
+                        val sec = readSec(pLba + (idx * esz) / blk, 1) ?: break
+                        val eOff = (idx * esz) % blk
+                        if ((0 until 16).all { sec[eOff + it].toInt() == 0 }) continue
+                        val first = le64(sec, eOff + 32)
+                        if (readSec(first, 1)?.let { isNtfs(it) } == true) { start = first; break }
                     }
+                    break
                 }
-            }
-            if (start < 0) {
-                for (p in 0 until 4) {
-                    val lba = le32(s0, 446 + p * 16 + 8)
-                    if (lba > 0 && readSec(lba, 1)?.let { isNtfs(it) } == true) { start = lba; break }
-                }
+                val lba = le32(s0, off + 8)
+                if (readSec(lba, 1)?.let { isNtfs(it) } == true) { start = lba; break }
             }
         }
+
         if (start < 0) return false
         val vbr = readSec(start, 1) ?: return false
         val bps = le16(vbr, 11).coerceAtLeast(512)
