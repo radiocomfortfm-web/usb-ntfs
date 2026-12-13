@@ -33,16 +33,16 @@ object NtfsEngine {
         if (conn != null && partSec > 0 && mftRuns.isNotEmpty()) return true
         val mgr = ctx.getSystemService(Context.USB_SERVICE) as UsbManager
         for (dev in mgr.deviceList.values) {
-            if (!mgr.hasPermission(dev)) continue
+            if (!mgr.hasPermission(dev)) { lastErr += "no_perm(${dev.productName}); "; continue }
             val i = (0 until dev.interfaceCount).map { dev.getInterface(it) }
                 .firstOrNull { it.interfaceClass == 8 && it.interfaceSubclass == 6 && it.interfaceProtocol == 80 } ?: continue
             val inEp = (0 until i.endpointCount).map { i.getEndpoint(it) }.firstOrNull { it.type == 2 && it.direction == 128 } ?: continue
             val outEp = (0 until i.endpointCount).map { i.getEndpoint(it) }.firstOrNull { it.type == 2 && it.direction == 0 } ?: continue
             val c = mgr.openDevice(dev) ?: continue
-            if (!c.claimInterface(i, true)) { c.close(); continue }
+            if (!c.claimInterface(i, true)) { lastErr += "no_claim(${dev.productName}); "; c.close(); continue }
             xfer(c, outEp, inEp, 1, byteArrayOf(0x12, 0, 0, 0, 36, 0), 36, false)
             val cap = xfer(c, outEp, inEp, 2, ByteArray(10).also { it[0] = 0x25 }, 8, false)
-            if (cap == null) { c.releaseInterface(i); c.close(); continue }
+            if (cap == null) { lastErr += "no_cap(${dev.productName}); "; c.releaseInterface(i); c.close(); continue }
             val bb = ByteBuffer.wrap(cap).order(ByteOrder.BIG_ENDIAN)
             bb.int
             val b = bb.int
