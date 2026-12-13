@@ -46,14 +46,14 @@ class BridgeProvider : DocumentsProvider() {
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: docCols).apply {
             if (documentId == "root") {
-                addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L, 0L)
+                addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L, 0L, true)
             } else {
                 val p = documentId.split("|")
                 val isDir = p.getOrNull(1) == "d"
                 val sz = p.getOrNull(2)?.toLongOrNull() ?: 0L
                 val tm = p.getOrNull(3)?.toLongOrNull() ?: 0L
                 val name = p.drop(4).joinToString("|").ifEmpty { documentId }
-                addRow(this, documentId, name, if (isDir) Document.MIME_TYPE_DIR else mime(name), sz, tm)
+                addRow(this, documentId, name, if (isDir) Document.MIME_TYPE_DIR else mime(name), sz, tm, isDir)
             }
         }
 
@@ -66,8 +66,36 @@ class BridgeProvider : DocumentsProvider() {
         val items = NtfsEngine.listDir(context!!, mftId)
         for (it in items) {
             val id = "${it.mftId}|${if (it.isDir) "d" else "f"}|${it.size}|${it.time}|${it.name}"
-            addRow(this, id, it.name, if (it.isDir) Document.MIME_TYPE_DIR else mime(it.name), it.size, it.time)
+            addRow(this, id, it.name, if (it.isDir) Document.MIME_TYPE_DIR else mime(it.name), it.size, it.time, it.isDir)
         }
+    }
+
+    override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
+        val parentMft = if (parentDocumentId == "root") 5L
+        else parentDocumentId.substringBefore("|").toLong()
+        val isDir = mimeType == Document.MIME_TYPE_DIR
+        val item = NtfsEngine.createEntry(context!!, parentMft, displayName, isDir)
+            ?: throw IllegalStateException("Не удалось создать $displayName")
+        return "${item.mftId}|${if (item.isDir) "d" else "f"}|${item.size}|${item.time}|${item.name}"
+    }
+
+    override fun deleteDocument(documentId: String) {
+        val mftId = documentId.substringBefore("|").toLong()
+        if (!NtfsEngine.deleteEntry(context!!, mftId)) {
+            throw IllegalStateException("Не удалось удалить")
+        }
+    }
+
+    override fun renameDocument(documentId: String, displayName: String): String {
+        val p = documentId.split("|")
+        val mftId = p[0].toLong()
+        val isDir = p.getOrNull(1) == "d"
+        val sz = p.getOrNull(2)?.toLongOrNull() ?: 0L
+        val tm = p.getOrNull(3)?.toLongOrNull() ?: 0L
+        if (!NtfsEngine.renameEntry(context!!, mftId, displayName)) {
+            throw IllegalStateException("Не удалось переименовать")
+        }
+        return "$mftId|${if (isDir) "d" else "f"}|$sz|$tm|$displayName"
     }
 
     override fun openDocument(
@@ -75,17 +103,26 @@ class BridgeProvider : DocumentsProvider() {
     ): ParcelFileDescriptor {
         val p = documentId.split("|")
         val mftId = p[0].toLong()
-        val fileSize = p.getOrNull(2)?.toLongOrNull() ?: 0L
+        val initialSize = p.getOrNull(2)?.toLongOrNull() ?: 0L
+        val isWrite = mode.contains("w")
         val appCtx = context!!.applicationContext
 
         if (Build.VERSION.SDK_INT >= 26) {
             val sm = appCtx.getSystemService(Context.STORAGE_SERVICE) as StorageManager
+            val fdMode = if (isWrite) ParcelFileDescriptor.MODE_READ_WRITE else ParcelFileDescriptor.MODE_READ_ONLY
             return sm.openProxyFileDescriptor(
-                ParcelFileDescriptor.MODE_READ_ONLY,
+                fdMode,
                 object : ProxyFileDescriptorCallback() {
-                    override fun onGetSize() = fileSize
+                    private var curSize = initialSize
+                    override fun onGetSize() = curSize
                     override fun onRead(offset: Long, size: Int, data: ByteArray) =
                         NtfsEngine.readAt(appCtx, mftId, offset, size, data)
+                    override fun onWrite(offset: Long, size: Int, data: ByteArray): Int {
+                        val written = NtfsEngine.writeAt(appCtx, mftId, offset, size, data)
+                        if (offset + written > curSize) curSize = offset + written
+                        return written
+                    }
+                    override fun onFsync() {}
                     override fun onRelease() {}
                 },
                 ioHandler!!
@@ -109,13 +146,18 @@ class BridgeProvider : DocumentsProvider() {
         }
     }
 
-    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long, time: Long) {
+    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long, time: Long, isDir: Boolean) {
+        val flags = if (isDir) {
+            Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
+        } else {
+            Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
+        }
         c.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, id)
             .add(Document.COLUMN_DISPLAY_NAME, name)
             .add(Document.COLUMN_MIME_TYPE, mime)
             .add(Document.COLUMN_SIZE, size)
             .add(Document.COLUMN_LAST_MODIFIED, time)
-            .add(Document.COLUMN_FLAGS, 0)
+            .add(Document.COLUMN_FLAGS, flags)
     }
 }
