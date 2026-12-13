@@ -97,7 +97,12 @@ object NtfsEngine {
     @Synchronized
     fun listDir(ctx: Context, dirId: Long): List<NtfsItem> {
         if (!ensureOpen(ctx)) return emptyList()
-        val rec = readMft(dirId) ?: return emptyList()
+              var rec = readMft(dirId)
+        if (rec == null) {
+            reset()
+            if (!ensureOpen(ctx)) return emptyList()
+            rec = readMft(dirId) ?: return emptyList()
+        }
         val items = LinkedHashMap<Long, NtfsItem>()
         val extra = linkedSetOf<Long>()
         var idxRuns = emptyList<Pair<Long, Long>>()
@@ -129,10 +134,10 @@ object NtfsEngine {
                 if (String(raw, off, 4) == "INDX") {
                     val blkBuf = raw.copyOfRange(off, (off + 4096).coerceAtMost(raw.size))
                     fixup(blkBuf)
-                    val startEntries = off + 24 + le32(blkBuf, 24).toInt()
-                    val endEntries = (off + 24 + le32(blkBuf, 28).toInt()).coerceAtMost(off + blkBuf.size)
-                    System.arraycopy(blkBuf, 0, raw, off, blkBuf.size)
-                    parseIndexEntries(raw, startEntries, endEntries, items)
+                    val startEntries = 24 + le32(blkBuf, 24).toInt()
+                    val endEntries = (24 + le32(blkBuf, 28).toInt()).coerceAtMost(blkBuf.size)
+                    parseIndexEntries(blkBuf, startEntries, endEntries, items)
+
                 }
                 off += 4096
             }
