@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <linux/fs.h>
 #include <android/log.h>
 
 extern "C" {
