@@ -23,9 +23,23 @@ target_include_directories(ntfsbridge PRIVATE
 )
 
 target_compile_definitions(ntfsbridge PRIVATE
-    HAVE_CONFIG_H=0
     PACKAGE_VERSION="2022.10.3"
     _FILE_OFFSET_BITS=64
+    HAVE_ENDIAN_H=1
+    HAVE_SYS_TYPES_H=1
+    HAVE_SYS_STAT_H=1
+    HAVE_STDLIB_H=1
+    HAVE_STDIO_H=1
+    HAVE_STRING_H=1
+    HAVE_UNISTD_H=1
+    HAVE_FCNTL_H=1
+    HAVE_ERRNO_H=1
+    HAVE_TIME_H=1
+    HAVE_LIMITS_H=1
+    HAVE_STDINT_H=1
+    HAVE_STDBOOL_H=1
+    HAVE_WCHAR_H=1
+    HAVE_SYS_IOCTL_H=1
 )
 
 target_link_libraries(ntfsbridge log)
