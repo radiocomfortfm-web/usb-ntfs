@@ -616,7 +616,7 @@ object NtfsEngine {
         val c = conn ?: return null; val o = epOut ?: return null; val i = epIn ?: return null
         val cdb = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN)
             .put(0x28).put(0).putInt(lba.toInt()).put(0).putShort(cnt.toShort()).put(0).array()
-        return xfer(c, o, i, 2, cdb, cnt * blk, false)
+            return xfer(c, o, i, 2, cdb, cnt * blk, false) ?: xfer(c, o, i, 2, cdb, cnt * blk, false)
     }
 
     private fun writeSec(lba: Long, data: ByteArray): Boolean {
@@ -647,7 +647,8 @@ object NtfsEngine {
                 got += n
             }
             val csw = ByteArray(13); if (c.bulkTransfer(i, csw, 13, 4000) != 13) return null
-            return if (csw[12].toInt() == 0) data else null
+            if (csw[12].toInt() == 0) return data
+            lastErr += "csw=${csw[12].toInt()}; "; return null
         }
         val csw = ByteArray(13); if (c.bulkTransfer(i, csw, 13, 4000) != 13) return null
         return if (csw[12].toInt() == 0) ByteArray(0) else null
