@@ -50,3 +50,5 @@ target_compile_definitions(ntfsbridge PRIVATE
 )
 
 target_link_libraries(ntfsbridge log)
+target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h -include linux/hdreg.h)
+
