@@ -18,6 +18,7 @@ object NtfsEngine {
     private var mftRecSize = 1024
     private var mftRuns: List<Pair<Long, Long>> = emptyList()
     private var bmpRuns: List<Pair<Long, Long>> = emptyList()
+    var lastErr = ""
 
     @Synchronized
     fun reset() {
@@ -49,7 +50,9 @@ object NtfsEngine {
             if (initBpb()) return true
             reset()
         }
+        lastErr = "devs=${mgr.deviceList.size}, partSec=$partSec, mft=${mftRuns.size}"
         return false
+
     }
 
     private fun initBpb(): Boolean {
