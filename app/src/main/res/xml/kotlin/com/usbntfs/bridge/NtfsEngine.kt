@@ -161,7 +161,7 @@ object NtfsEngine {
                     val name = String(buf, o + 82, nlen * 2, Charsets.UTF_16LE)
                     if (!name.startsWith("$") && name != "." && name != "..") {
                         val isDir = (fflags and 0x10000000L) != 0L
-                        val sz = if (isDir) 0L else getFileSize(mref)
+                        val sz = if (isDir) 0L else le64(buf, o + 64)
                         out[mref] = NtfsItem(mref, name, isDir, sz)
                     }
                 }
