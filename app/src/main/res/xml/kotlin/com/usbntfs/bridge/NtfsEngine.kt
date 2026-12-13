@@ -51,7 +51,8 @@ object NtfsEngine {
             if (initBpb()) return true
             reset()
         }
-            lastErr += " | devs=${mgr.deviceList.size}, partSec=$partSec, mft=${mftRuns.size}"
+        val list = mgr.deviceList.values.joinToString { "${it.productName}[${(0 until it.interfaceCount).map { k -> "${it.getInterface(k).interfaceClass}/${it.getInterface(k).interfaceProtocol}" }}]" }
+        lastErr += " | $list"
         return false
 
     }
