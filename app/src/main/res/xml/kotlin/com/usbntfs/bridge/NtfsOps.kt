@@ -6,7 +6,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Arrays
 
-object NtfsOps {
     fun buildMftRecord(id: Long, parentId: Long, name: String, isDir: Boolean, ntTime: Long, recSz: Int, bps: Int, spc: Int): ByteArray {
         val rec = ByteArray(recSz)
         System.arraycopy("FILE".toByteArray(), 0, rec, 0, 4)
@@ -211,4 +210,3 @@ object NtfsOps {
         val csw = ByteArray(13); if (c.bulkTransfer(i, csw, 13, 4000) != 13) return null
         return if (csw[12].toInt() == 0) ByteArray(0) else null
     }
-}
