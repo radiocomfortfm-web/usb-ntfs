@@ -27,7 +27,6 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h" "
 #define HAVE_STDBOOL_H 1
 #define HAVE_WCHAR_H 1
 #define HAVE_SYS_IOCTL_H 1
-#define HAVE_LINUX_FS_H 1
 ")
 
 file(GLOB NTFS3G_SRCS "${ntfs3g_SOURCE_DIR}/libntfs-3g/*.c")
