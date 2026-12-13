@@ -46,64 +46,65 @@ class BridgeProvider : DocumentsProvider() {
     override fun queryDocument(documentId: String, projection: Array<out String>?): Cursor =
         MatrixCursor(projection ?: docCols).apply {
             if (documentId == "root") {
-                addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L, 0L, true)
+                addRow(this, "root", "USB NTFS", Document.MIME_TYPE_DIR, 0L, true)
             } else {
-                val p = documentId.split("|")
-                val isDir = p.getOrNull(1) == "d"
-                val sz = p.getOrNull(2)?.toLongOrNull() ?: 0L
-                val tm = p.getOrNull(3)?.toLongOrNull() ?: 0L
-                val name = p.drop(4).joinToString("|").ifEmpty { documentId }
-                addRow(this, documentId, name, if (isDir) Document.MIME_TYPE_DIR else mime(name), sz, tm, isDir)
+                val p = documentId.split("|", limit = 3)
+                val isDir = p.getOrNull(0) == "d"
+                val sz = p.getOrNull(1)?.toLongOrNull() ?: 0L
+                val path = p.getOrNull(2) ?: "/"
+                val name = path.substringAfterLast('/').ifEmpty { "USB NTFS" }
+                addRow(this, documentId, name, if (isDir) Document.MIME_TYPE_DIR else mime(name), sz, isDir)
             }
         }
 
     override fun queryChildDocuments(
         parentDocumentId: String, projection: Array<out String>?, sortOrder: String?
     ): Cursor = MatrixCursor(projection ?: docCols).apply {
-        val mftId = if (parentDocumentId == "root") 5L
-        else parentDocumentId.substringBefore("|").toLongOrNull() ?: return@apply
+        if (!NtfsNative.ensureMounted(context!!)) return@apply
+        val parentPath = if (parentDocumentId == "root") "/"
+        else parentDocumentId.split("|", limit = 3).getOrNull(2) ?: "/"
 
-        val items = NtfsEngine.listDir(context!!, mftId)
-        for (it in items) {
-            val id = "${it.mftId}|${if (it.isDir) "d" else "f"}|${it.size}|${it.time}|${it.name}"
-            addRow(this, id, it.name, if (it.isDir) Document.MIME_TYPE_DIR else mime(it.name), it.size, it.time, it.isDir)
+        val rawList = NtfsNative.nativeListDir(parentPath)
+        val sorted = rawList.mapNotNull { line ->
+            val parts = line.split("|", limit = 3)
+            if (parts.size < 3) null else Triple(parts[0] == "d", parts[1].toLongOrNull() ?: 0L, parts[2])
+        }.sortedWith(compareBy({ !it.first }, { it.third.lowercase() }))
+
+        for ((isDir, sz, name) in sorted) {
+            val fullPath = if (parentPath == "/") "/$name" else "$parentPath/$name"
+            val id = "${if (isDir) "d" else "f"}|$sz|$fullPath"
+            addRow(this, id, name, if (isDir) Document.MIME_TYPE_DIR else mime(name), sz, isDir)
         }
     }
 
     override fun createDocument(parentDocumentId: String, mimeType: String, displayName: String): String {
-        val parentMft = if (parentDocumentId == "root") 5L
-        else parentDocumentId.substringBefore("|").toLong()
+        if (!NtfsNative.ensureMounted(context!!)) throw IllegalStateException("Диск не подключен")
+        val parentPath = if (parentDocumentId == "root") "/"
+        else parentDocumentId.split("|", limit = 3).getOrNull(2) ?: "/"
         val isDir = mimeType == Document.MIME_TYPE_DIR
-        val item = NtfsEngine.createEntry(context!!, parentMft, displayName, isDir)
-            ?: throw IllegalStateException("Не удалось создать $displayName")
-        return "${item.mftId}|${if (item.isDir) "d" else "f"}|${item.size}|${item.time}|${item.name}"
+        if (!NtfsNative.nativeCreate(parentPath, displayName, isDir)) {
+            throw IllegalStateException("Ошибка создания $displayName")
+        }
+        val fullPath = if (parentPath == "/") "/$displayName" else "$parentPath/$displayName"
+        return "${if (isDir) "d" else "f"}|0|$fullPath"
     }
 
     override fun deleteDocument(documentId: String) {
-        val mftId = documentId.substringBefore("|").toLong()
-        if (!NtfsEngine.deleteEntry(context!!, mftId)) {
-            throw IllegalStateException("Не удалось удалить")
+        if (!NtfsNative.ensureMounted(context!!)) throw IllegalStateException("Диск не подключен")
+        val fullPath = documentId.split("|", limit = 3).getOrNull(2) ?: return
+        val parentPath = fullPath.substringBeforeLast('/').ifEmpty { "/" }
+        val name = fullPath.substringAfterLast('/')
+        if (!NtfsNative.nativeDelete(parentPath, name, fullPath)) {
+            throw IllegalStateException("Ошибка удаления $name")
         }
-    }
-
-    override fun renameDocument(documentId: String, displayName: String): String {
-        val p = documentId.split("|")
-        val mftId = p[0].toLong()
-        val isDir = p.getOrNull(1) == "d"
-        val sz = p.getOrNull(2)?.toLongOrNull() ?: 0L
-        val tm = p.getOrNull(3)?.toLongOrNull() ?: 0L
-        if (!NtfsEngine.renameEntry(context!!, mftId, displayName)) {
-            throw IllegalStateException("Не удалось переименовать")
-        }
-        return "$mftId|${if (isDir) "d" else "f"}|$sz|$tm|$displayName"
     }
 
     override fun openDocument(
         documentId: String, mode: String, signal: CancellationSignal?
     ): ParcelFileDescriptor {
-        val p = documentId.split("|")
-        val mftId = p[0].toLong()
-        val initialSize = p.getOrNull(2)?.toLongOrNull() ?: 0L
+        val p = documentId.split("|", limit = 3)
+        val initialSize = p.getOrNull(1)?.toLongOrNull() ?: 0L
+        val path = p.getOrNull(2) ?: "/"
         val isWrite = mode.contains("w")
         val appCtx = context!!.applicationContext
 
@@ -115,10 +116,13 @@ class BridgeProvider : DocumentsProvider() {
                 object : ProxyFileDescriptorCallback() {
                     private var curSize = initialSize
                     override fun onGetSize() = curSize
-                    override fun onRead(offset: Long, size: Int, data: ByteArray) =
-                        NtfsEngine.readAt(appCtx, mftId, offset, size, data)
+                    override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                        if (!NtfsNative.ensureMounted(appCtx)) return 0
+                        return NtfsNative.nativeReadAt(path, offset, size, data)
+                    }
                     override fun onWrite(offset: Long, size: Int, data: ByteArray): Int {
-                        val written = NtfsEngine.writeAt(appCtx, mftId, offset, size, data)
+                        if (!NtfsNative.ensureMounted(appCtx)) return 0
+                        val written = NtfsNative.nativeWriteAt(path, offset, size, data)
                         if (offset + written > curSize) curSize = offset + written
                         return written
                     }
@@ -146,18 +150,18 @@ class BridgeProvider : DocumentsProvider() {
         }
     }
 
-    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long, time: Long, isDir: Boolean) {
+    private fun addRow(c: MatrixCursor, id: String, name: String, mime: String, size: Long, isDir: Boolean) {
         val flags = if (isDir) {
-            Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
+            Document.FLAG_DIR_SUPPORTS_CREATE or Document.FLAG_SUPPORTS_DELETE
         } else {
-            Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE or Document.FLAG_SUPPORTS_RENAME
+            Document.FLAG_SUPPORTS_WRITE or Document.FLAG_SUPPORTS_DELETE
         }
         c.newRow()
             .add(Document.COLUMN_DOCUMENT_ID, id)
             .add(Document.COLUMN_DISPLAY_NAME, name)
             .add(Document.COLUMN_MIME_TYPE, mime)
             .add(Document.COLUMN_SIZE, size)
-            .add(Document.COLUMN_LAST_MODIFIED, time)
+            .add(Document.COLUMN_LAST_MODIFIED, System.currentTimeMillis())
             .add(Document.COLUMN_FLAGS, flags)
     }
 }
