@@ -58,7 +58,7 @@ class MainActivity : Activity() {
             }
             NtfsEngine.reset()
             val items = NtfsEngine.listDir(this, 5L)
-            val result = if (items.isEmpty()) "Диск не открылся" else items.joinToString("\n") { it.name }
+            val result = if (items.isEmpty()) "Не открылся: ${NtfsEngine.lastErr}" else items.joinToString("\n") { it.name }
             getSharedPreferences("usb_cache", MODE_PRIVATE).edit().putString("last_scan", result).apply()
             out.text = result
         } catch (e: Exception) {
