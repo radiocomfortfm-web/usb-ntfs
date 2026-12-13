@@ -38,8 +38,14 @@ object NtfsEngine {
             val outEp = (0 until i.endpointCount).map { i.getEndpoint(it) }.firstOrNull { it.type == 2 && it.direction == 0 } ?: continue
             val c = mgr.openDevice(dev) ?: continue
             if (!c.claimInterface(i, true)) { c.close(); continue }
-            val cap = xfer(c, outEp, inEp, 1, ByteArray(10).also { it[0] = 0x25 }, 8, false)
+            var cap: ByteArray? = null
+            for (tryIdx in 1..3) {
+                cap = xfer(c, outEp, inEp, tryIdx, ByteArray(10).also { it[0] = 0x25 }, 8, false)
+                if (cap != null) break
+                Thread.sleep(150)
+            }
             if (cap == null) { c.releaseInterface(i); c.close(); continue }
+
             val bb = ByteBuffer.wrap(cap).order(ByteOrder.BIG_ENDIAN)
             bb.int
             val b = bb.int
