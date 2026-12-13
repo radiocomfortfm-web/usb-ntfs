@@ -12,7 +12,6 @@ FetchContent_MakeAvailable(ntfs3g)
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h" "
 #pragma once
-#define ffs __builtin_ffs
 #define PACKAGE_VERSION \"2022.10.3\"
 #define HAVE_ENDIAN_H 1
 #define HAVE_SYS_TYPES_H 1
