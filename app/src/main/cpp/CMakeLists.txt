@@ -51,5 +51,5 @@ target_compile_definitions(ntfsbridge PRIVATE
     _FILE_OFFSET_BITS=64
 )
 
-target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h)
+target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h -include strings.h)
 target_link_libraries(ntfsbridge log)
