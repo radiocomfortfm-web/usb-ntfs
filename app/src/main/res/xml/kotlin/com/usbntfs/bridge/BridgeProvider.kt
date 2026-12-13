@@ -62,7 +62,11 @@ class BridgeProvider : DocumentsProvider() {
         val dirId = if (parentDocumentId == "root") 5L
         else parentDocumentId.split("|", limit = 4).getOrNull(1)?.toLongOrNull() ?: 5L
 
-        for (item in NtfsEngine.listDir(context!!, dirId)) {
+        val list = try { NtfsEngine.listDir(context!!, dirId) } catch (e: Throwable) {
+            addRow(this, "err", "ERR: ${e.message}", "text/plain", 0L, false); emptyList()
+        }
+        if (list.isEmpty()) addRow(this, "empty", "EMPTY parent=$parentDocumentId dir=$dirId", "text/plain", 0L, false)
+        for (item in list) {
             val id = "${if (item.isDir) "d" else "f"}|${item.mftId}|${item.size}|${item.name}"
             addRow(this, id, item.name, if (item.isDir) Document.MIME_TYPE_DIR else mime(item.name), item.size, item.isDir)
         }
