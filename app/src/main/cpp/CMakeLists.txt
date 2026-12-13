@@ -12,8 +12,7 @@ FetchContent_MakeAvailable(ntfs3g)
 
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h" "
 #pragma once
-#define HAVE_FFS 1
-#define HAVE_STRINGS_H 1
+#define ffs __builtin_ffs
 #define PACKAGE_VERSION \"2022.10.3\"
 #define HAVE_ENDIAN_H 1
 #define HAVE_SYS_TYPES_H 1
@@ -53,5 +52,5 @@ target_compile_definitions(ntfsbridge PRIVATE
     _FILE_OFFSET_BITS=64
 )
 
-target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h -include strings.h)
+target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h)
 target_link_libraries(ntfsbridge log)
