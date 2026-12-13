@@ -29,6 +29,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/config.h" "
 #define HAVE_SYS_IOCTL_H 1
 #define HAVE_SYS_SYSMACROS_H 1
 #define HAVE_SYS_MOUNT_H 1
+struct hd_geometry { unsigned char heads; unsigned char sectors; unsigned short cylinders; unsigned long start; };
 ")
 
 file(GLOB NTFS3G_SRCS "${ntfs3g_SOURCE_DIR}/libntfs-3g/*.c")
@@ -49,6 +50,5 @@ target_compile_definitions(ntfsbridge PRIVATE
     _FILE_OFFSET_BITS=64
 )
 
+target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h)
 target_link_libraries(ntfsbridge log)
-target_compile_options(ntfsbridge PRIVATE -include sys/sysmacros.h -include linux/hdreg.h)
-
