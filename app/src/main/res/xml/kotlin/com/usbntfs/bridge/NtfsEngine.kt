@@ -386,4 +386,180 @@ object NtfsEngine {
         }
         return null
     }
+    private fun buildMftRecord(id: Long, parentId: Long, name: String, isDir: Boolean, ntTime: Long) =
+        NtfsOps.buildMftRecord(id, parentId, name, isDir, ntTime, recSz, bps, spc)
+
+    private fun updateNonResidentData(rec: ByteArray, attrOff: Int, runs: List<Pair<Long, Long>>, sz: Long) =
+        NtfsOps.updateNonResidentData(rec, attrOff, runs, sz, spc, bps)
+
+    private fun addIndexEntry(parentMft: Long, childMft: Long, name: String, isDir: Boolean, ntTime: Long, sz: Long = 0L): Boolean {
+        val rec = readMft(parentMft) ?: return false
+        var p = le16(rec, 20)
+        while (p + 8 <= rec.size) {
+            val t = le32(rec, p).toInt(); if (t == -1) break
+            val len = le32(rec, p + 4).toInt(); if (len <= 0 || p + len > rec.size) break
+            if (t == 0x90 && rec[p + 8].toInt() == 0) {
+                val nameBytes = name.toByteArray(Charsets.UTF_16LE)
+                val fnLen = 66 + nameBytes.size
+                val entLen = ((16 + fnLen + 7) / 8) * 8
+                val used = le32(rec, 24).toInt()
+                if (used + entLen > rec.size) return false
+                val vOff = p + le16(rec, p + 20)
+                val endEnt = vOff + 16 + le32(rec, vOff + 20).toInt() - 16
+                System.arraycopy(rec, endEnt, rec, endEnt + entLen, used - endEnt)
+                java.util.Arrays.fill(rec, endEnt, endEnt + entLen, 0.toByte())
+                putLe64(rec, endEnt, childMft or (1L shl 48))
+                putLe16(rec, endEnt + 8, entLen); putLe16(rec, endEnt + 10, fnLen)
+                val fn = endEnt + 16
+                putLe64(rec, fn, parentMft or (1L shl 48))
+                putLe64(rec, fn + 8, ntTime); putLe64(rec, fn + 16, ntTime); putLe64(rec, fn + 24, ntTime); putLe64(rec, fn + 32, ntTime)
+                putLe64(rec, fn + 40, sz); putLe64(rec, fn + 48, sz)
+                if (isDir) putLe32(rec, fn + 56, 0x10000000L)
+                rec[fn + 64] = name.length.toByte(); rec[fn + 65] = 3
+                System.arraycopy(nameBytes, 0, rec, fn + 66, nameBytes.size)
+                putLe32(rec, p + 4, (len + entLen).toLong())
+                putLe32(rec, p + 16, le32(rec, p + 16) + entLen)
+                putLe32(rec, vOff + 20, le32(rec, vOff + 20) + entLen)
+                putLe32(rec, vOff + 24, le32(rec, vOff + 24) + entLen)
+                putLe32(rec, 24, (used + entLen).toLong())
+                return writeMft(parentMft, rec)
+            }
+            p += len
+        }
+        return false
+    }
+
+    private fun removeIndexEntry(parentMft: Long, targetName: String): Boolean {
+        val rec = readMft(parentMft) ?: return false
+        var p = le16(rec, 20)
+        while (p + 8 <= rec.size) {
+            val t = le32(rec, p).toInt(); if (t == -1) break
+            val len = le32(rec, p + 4).toInt(); if (len <= 0 || p + len > rec.size) break
+            if (t == 0x90 && rec[p + 8].toInt() == 0) {
+                val vOff = p + le16(rec, p + 20)
+                var e = vOff + 16 + le32(rec, vOff + 16).toInt()
+                val vEnd = vOff + le32(rec, p + 16).toInt()
+                while (e + 16 <= vEnd) {
+                    val eLen = le16(rec, e + 8); val mLen = le16(rec, e + 10)
+                    if ((le32(rec, e + 12).toInt() and 2) != 0 || eLen < 16) break
+                    if (mLen >= 66) {
+                        val nLen = rec[e + 80].toInt() and 0xFF
+                        val nm = String(rec, e + 82, nLen * 2, Charsets.UTF_16LE)
+                        if (nm == targetName) {
+                            val used = le32(rec, 24).toInt()
+                            System.arraycopy(rec, e + eLen, rec, e, used - (e + eLen))
+                            putLe32(rec, p + 4, (len - eLen).toLong())
+                            putLe32(rec, p + 16, le32(rec, p + 16) - eLen)
+                            putLe32(rec, vOff + 20, le32(rec, vOff + 20) - eLen)
+                            putLe32(rec, vOff + 24, le32(rec, vOff + 24) - eLen)
+                            putLe32(rec, 24, (used - eLen).toLong())
+                            return writeMft(parentMft, rec)
+                        }
+                    }
+                    e += eLen
+                }
+            }
+            p += len
+        }
+        return false
+    }
+
+    private fun extractAttrData(rec: ByteArray, p: Int, len: Int): ByteArray? {
+        if (rec[p + 8].toInt() == 0) {
+            val sz = le32(rec, p + 16).toInt(); val off = p + le16(rec, p + 20)
+            return if (off + sz <= rec.size) rec.copyOfRange(off, off + sz) else null
+        }
+        val sz = le64(rec, p + 48).toInt(); if (sz <= 0 || sz > 262144) return null
+        val out = ByteArray(sz); var pos = 0; val clusBytes = spc * bps
+        for ((lcn, clen) in parseRuns(rec, p + le16(rec, p + 32), p + len)) {
+            var curLba = pLba + (lcn * clusBytes) / blk; var secsLeft = (clen * clusBytes) / blk
+            while (secsLeft > 0 && pos < sz) {
+                val step = secsLeft.coerceAtMost(32L).toInt()
+                val buf = readSec(curLba, step) ?: return null
+                val copy = (sz - pos).coerceAtMost(buf.size)
+                System.arraycopy(buf, 0, out, pos, copy)
+                pos += copy; curLba += step; secsLeft -= step
+            }
+        }
+        return out
+    }
+
+    private fun parseAttrList(b: ByteArray, outIds: MutableSet<Long>) {
+        var p = 0
+        while (p + 26 <= b.size) {
+            val type = le32(b, p).toInt(); val entryLen = le16(b, p + 4)
+            if (entryLen < 26 || p + entryLen > b.size) break
+            if (type == 0x80) { val ref = le64(b, p + 16) and 0x0000FFFFFFFFFFFFL; if (ref > 0) outIds += ref }
+            p += entryLen
+        }
+    }
+
+    private fun findRun(runs: List<Pair<Long, Long>>, targetVcn: Long): Triple<Long, Long, Long>? {
+        var curVcn = 0L
+        for ((lcn, clen) in runs) {
+            if (targetVcn >= curVcn && targetVcn < curVcn + clen) return Triple(lcn, curVcn, clen)
+            curVcn += clen
+        }
+        return null
+    }
+
+    private fun parseEntries(b: ByteArray, start: Int, end: Int, out: MutableMap<String, NtfsItem>) {
+        var e = start
+        while (e + 16 <= end && e + 16 <= b.size) {
+            val eLen = le16(b, e + 8); val mLen = le16(b, e + 10)
+            if ((le32(b, e + 12).toInt() and 2) != 0 || eLen < 16 || e + eLen > end) break
+            if (mLen >= 66) {
+                val nLen = b[e + 80].toInt() and 0xFF; val ns = b[e + 81].toInt() and 0xFF
+                if (ns != 2 && e + 82 + nLen * 2 <= e + eLen) {
+                    val mftRef = le64(b, e) and 0x0000FFFFFFFFFFFFL
+                    val nm = String(b, e + 82, nLen * 2, Charsets.UTF_16LE)
+                    val dir = (le32(b, e + 72) and 0x10000000L) != 0L
+                    val sz = if (dir) 0L else le64(b, e + 64)
+                    val tm = (le64(b, e + 40) - 116444736000000000L) / 10000L
+                    out[nm] = NtfsItem(mftRef, nm, dir, sz, if (tm > 0) tm else 0L)
+                }
+            }
+            e += eLen
+        }
+    }
+
+    private fun parseRuns(b: ByteArray, start: Int, end: Int): List<Pair<Long, Long>> {
+        val runs = mutableListOf<Pair<Long, Long>>(); var p = start; var cur = 0L
+        while (p < end) {
+            val hdr = b[p++].toInt() and 0xFF; if (hdr == 0) break
+            val lSz = hdr and 0x0F; val oSz = (hdr ushr 4) and 0x0F
+            if (p + lSz + oSz > end || lSz == 0 || oSz == 0) break
+            var clen = 0L; for (k in 0 until lSz) clen = clen or ((b[p + k].toLong() and 0xFFL) shl (8 * k)); p += lSz
+            var rel = 0L; for (k in 0 until oSz) rel = rel or ((b[p + k].toLong() and 0xFFL) shl (8 * k))
+            if ((b[p + oSz - 1].toInt() and 0x80) != 0) for (k in oSz until 8) rel = rel or (0xFFL shl (8 * k)); p += oSz
+            cur += rel; runs += cur to clen
+        }
+        return runs
+    }
+
+    private fun fixup(b: ByteArray, sig: String): Boolean {
+        if (b.size < 8 || b.copyOfRange(0, 4).decodeToString() != sig) return false
+        val uOff = le16(b, 4); val uCnt = le16(b, 6)
+        for (k in 1 until uCnt) {
+            val end = k * bps - 2
+            if (end + 1 < b.size) { b[end] = b[uOff + k * 2]; b[end + 1] = b[uOff + k * 2 + 1] }
+        }
+        return true
+    }
+
+    private fun readSec(lba: Long, cnt: Int): ByteArray? {
+        val c = conn ?: return null; val o = epOut ?: return null; val i = epIn ?: return null
+        val cdb = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN).put(0x28).put(0).putInt(lba.toInt()).put(0).putShort(cnt.toShort()).put(0).array()
+        val res = rawXfer(c, o, i, 2, cdb, cnt * blk, false)
+        if (res == null) reset()
+        return res
+    }
+
+    private fun writeSec(lba: Long, cnt: Int, data: ByteArray): Boolean {
+        val c = conn ?: return false; val o = epOut ?: return false; val i = epIn ?: return false
+        val cdb = ByteBuffer.allocate(10).order(ByteOrder.BIG_ENDIAN).put(0x2A).put(0).putInt(lba.toInt()).put(0).putShort(cnt.toShort()).put(0).array()
+        val res = rawXfer(c, o, i, 3, cdb, data.size, true, data)
+        if (res == null) { reset(); return false }
+        return true
+    }
 }
