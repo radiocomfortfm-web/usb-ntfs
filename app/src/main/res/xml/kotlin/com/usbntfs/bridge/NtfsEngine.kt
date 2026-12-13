@@ -51,7 +51,7 @@ object NtfsEngine {
             if (initBpb()) return true
             reset()
         }
-        lastErr = "devs=${mgr.deviceList.size}, partSec=$partSec, mft=${mftRuns.size}"
+            lastErr += " | devs=${mgr.deviceList.size}, partSec=$partSec, mft=${mftRuns.size}"
         return false
 
     }
@@ -84,7 +84,7 @@ object NtfsEngine {
             }
         }
 
-        if (start < 0) return false
+        if (start < 0) { lastErr = "no_ntfs_part blk=$blk"; return false }
         val vbr = readSec(start, 1) ?: return false
         val bps = le16(vbr, 11).coerceAtLeast(512)
         val spc = vbr[13].toInt() and 0xFF
