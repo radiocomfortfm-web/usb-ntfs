@@ -1,4 +1,5 @@
 package com.usbntfs.bridge
+import com.usbntfs.bridge.NtfsOps.*
 
 import android.content.Context
 import android.hardware.usb.*
@@ -385,3 +386,4 @@ object NtfsEngine {
         }
         return null
     }
+}
