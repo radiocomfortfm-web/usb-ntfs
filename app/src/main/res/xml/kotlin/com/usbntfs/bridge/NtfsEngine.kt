@@ -1,5 +1,4 @@
 package com.usbntfs.bridge
-import com.usbntfs.bridge.NtfsOps.*
 
 import android.content.Context
 import android.hardware.usb.*
@@ -387,10 +386,10 @@ object NtfsEngine {
         return null
     }
     private fun buildMftRecord(id: Long, parentId: Long, name: String, isDir: Boolean, ntTime: Long) =
-        NtfsOps.buildMftRecord(id, parentId, name, isDir, ntTime, recSz, bps, spc)
+        buildMftRecord(id, parentId, name, isDir, ntTime, recSz, bps, spc)
 
     private fun updateNonResidentData(rec: ByteArray, attrOff: Int, runs: List<Pair<Long, Long>>, sz: Long) =
-        NtfsOps.updateNonResidentData(rec, attrOff, runs, sz, spc, bps)
+        updateNonResidentData(rec, attrOff, runs, sz, spc, bps)
 
     private fun addIndexEntry(parentMft: Long, childMft: Long, name: String, isDir: Boolean, ntTime: Long, sz: Long = 0L): Boolean {
         val rec = readMft(parentMft) ?: return false
