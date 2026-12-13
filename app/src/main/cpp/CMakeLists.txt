@@ -4,7 +4,7 @@ project(ntfsbridge C CXX)
 include(FetchContent)
 FetchContent_Declare(
     ntfs3g
-    GIT_REPOSITORY https://github.com
+    GIT_REPOSITORY https://github.com/tuxera/ntfs-3g.git
     GIT_TAG 2022.10.3
     GIT_SHALLOW TRUE
 )
