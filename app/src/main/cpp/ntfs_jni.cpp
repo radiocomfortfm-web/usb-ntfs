@@ -101,7 +101,7 @@ static int usb_ioctl(struct ntfs_device *dev, unsigned long request, void *argp)
 
 static struct ntfs_device_operations usb_ops = {
     .open = usb_open, .close = usb_close, .read = usb_read, .write = usb_write,
-    .pread = usb_pread, .pwrite = usb_pwrite, .seek = usb_seek,
+    .pread = usb_pread, .seek = usb_seek,
     .sync = usb_sync, .stat = usb_stat, .ioctl = usb_ioctl
 };
 static ntfs_inode *open_by_path(const char *path) {
