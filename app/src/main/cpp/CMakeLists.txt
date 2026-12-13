@@ -4,7 +4,9 @@ project(ntfsbridge C CXX)
 include(FetchContent)
 FetchContent_Declare(
     ntfs3g
-    URL https://github.com
+    GIT_REPOSITORY https://github.com
+    GIT_TAG 2022.10.3
+    GIT_SHALLOW TRUE
 )
 FetchContent_MakeAvailable(ntfs3g)
 
