@@ -97,7 +97,7 @@ object NtfsEngine {
         val mft0 = readSec(partSec + mftClus * secPerClus, (mftRecSize + blk - 1) / blk) ?: return false
         fixup(mft0)
         mftRuns = getRuns(mft0)
-        bmpRuns = getRunsFromMft(6L)
+        bmpRuns = emptyList()
         return mftRuns.isNotEmpty()
     }
 
