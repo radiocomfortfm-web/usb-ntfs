@@ -91,7 +91,7 @@ static s64 usb_pwrite(struct ntfs_device *dev, const void *buf, s64 count, s64 o
 
 static int usb_sync(struct ntfs_device *dev) { return 0; }
 static int usb_stat(struct ntfs_device *dev, struct stat *buf) { memset(buf, 0, sizeof(*buf)); return 0; }
-static int usb_ioctl(struct ntfs_device *dev, int request, void *argp) {
+static int usb_ioctl(struct ntfs_device *dev, unsigned long request, void *argp) {
     if (request == BLKGETSIZE64 && argp) { *(u64 *)argp = (u64)g_part_size; return 0; }
     if (request == BLKSSZGET && argp) { *(int *)argp = 512; return 0; }
     errno = ENOTTY;
