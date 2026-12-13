@@ -18,14 +18,18 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         out = TextView(this).apply {
             setPadding(32, 32, 32, 32)
-            text = "Подключи диск и нажми «1. Подключить диск»"
+            text = "Нажми «1. Сканировать диск»"
         }
         val btn = Button(this).apply {
-            text = "1. Подключить диск (NTFS)"
-            setOnClickListener { mountDisk() }
+            text = "1. Сканировать диск"
+            setOnClickListener { scanDisk() }
+        }
+        val testBtn = Button(this).apply {
+            text = "2. Тест записи на диск"
+            setOnClickListener { testWrite() }
         }
         val tcBtn = Button(this).apply {
-            text = "2. Открыть Total Commander"
+            text = "3. Открыть Total Commander"
             setOnClickListener {
                 val tc = packageManager.getLaunchIntentForPackage("com.ghisler.android.TotalCommander")
                 if (tc != null) startActivity(tc)
@@ -35,35 +39,48 @@ class MainActivity : Activity() {
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(btn)
+            addView(testBtn)
             addView(tcBtn)
             addView(scroll)
         })
     }
 
-    private fun mountDisk() {
-        val dev = UsbProbe.firstNeedingPermission(this)
-        if (dev != null) {
-            val mgr = getSystemService(USB_SERVICE) as UsbManager
-            val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
-            val pi = PendingIntent.getBroadcast(this, 0, Intent("com.usbntfs.USB_PERM"), flags)
-            mgr.requestPermission(dev, pi)
-            out.text = "Дай разрешение на USB и нажми кнопку ещё раз"
-            return
-        }
-        out.text = "Монтирую NTFS через ntfs-3g..."
-        Thread {
-            val textRes = try {
-                NtfsNative.unmount()
-                if (NtfsNative.ensureMounted(this)) {
-                    val items = NtfsNative.nativeListDir("/")
-                    "Готово! Диск смонтирован (элементов в корне: ${items.size}).\nТеперь жми «2. Открыть Total Commander»."
-                } else {
-                    "Не удалось смонтировать NTFS. Проверь подключение диска."
-                }
-            } catch (e: Throwable) {
-                "Ошибка: ${e.message}"
+    private fun scanDisk() {
+        try {
+            val dev = UsbProbe.firstNeedingPermission(this)
+            if (dev != null) {
+                val mgr = getSystemService(USB_SERVICE) as UsbManager
+                val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                val pi = PendingIntent.getBroadcast(this, 0, Intent("com.usbntfs.USB_PERM"), flags)
+                mgr.requestPermission(dev, pi)
+                out.text = "Дай разрешение на USB и нажми кнопку ещё раз"
+                return
             }
-            runOnUiThread { out.text = textRes }
+            NtfsEngine.reset()
+            val result = UsbProbe.scan(this)
+            getSharedPreferences("usb_cache", MODE_PRIVATE).edit().putString("last_scan", result).apply()
+            out.text = result
+        } catch (e: Exception) {
+            out.text = "Ошибка: ${e.message}"
+        }
+    }
+
+    private fun testWrite() {
+        out.text = "Проверяю запись..."
+        Thread {
+            val res = try {
+                val item = NtfsEngine.createEntry(this, 5L, "_test_ok.txt", false)
+                if (item != null) {
+                    val data = "OK".toByteArray()
+                    val w = NtfsEngine.writeAt(this, item.mftId, 0L, data.size, data)
+                    "Создано MFT=${item.mftId}, записано байт=$w"
+                } else {
+                    "Ошибка на этапе createEntry"
+                }
+            } catch (e: Exception) {
+                "Сбой: ${e.message}"
+            }
+            runOnUiThread { out.text = res }
         }.start()
     }
 }
