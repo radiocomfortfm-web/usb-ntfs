@@ -47,9 +47,11 @@ class MainActivity : Activity() {
 
     private fun scanDisk() {
         try {
-            val dev = UsbProbe.firstNeedingPermission(this)
+            val mgr = getSystemService(USB_SERVICE) as UsbManager
+            val dev = mgr.deviceList.values.firstOrNull { d ->
+                !mgr.hasPermission(d) && (0 until d.interfaceCount).any { d.getInterface(it).interfaceClass == 8 }
+            }
             if (dev != null) {
-                val mgr = getSystemService(USB_SERVICE) as UsbManager
                 val flags = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val pi = PendingIntent.getBroadcast(this, 0, Intent("com.usbntfs.USB_PERM"), flags)
                 mgr.requestPermission(dev, pi)
